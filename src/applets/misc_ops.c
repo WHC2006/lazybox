@@ -46,7 +46,7 @@ int lb_applet_yes(lb_ctx_t *ctx, int argc, char **argv) {
 #endif
 
 int lb_applet_uname(lb_ctx_t *ctx, int argc, char **argv) {
-    int do_s = 0, do_n = 0, do_r = 0, do_v = 0, do_m = 0, i;
+    int do_s = 0, do_n = 0, do_r = 0, do_v = 0, do_m = 0, do_o = 0, do_p = 0, do_i = 0, i;
     if (argc == 1) do_s = 1;
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -61,6 +61,9 @@ int lb_applet_uname(lb_ctx_t *ctx, int argc, char **argv) {
             else if (*a == 'r') do_r = 1;
             else if (*a == 'v') do_v = 1;
             else if (*a == 'm') do_m = 1;
+            else if (*a == 'o') do_o = 1;
+            else if (*a == 'p') do_p = 1;
+            else if (*a == 'i') do_i = 1;
             else {
                 lb_puts_fd(ctx->fd_err, "uname: invalid option\n");
                 return 1;
@@ -87,6 +90,15 @@ int lb_applet_uname(lb_ctx_t *ctx, int argc, char **argv) {
         if (do_r) UNAME_PART("lazybox");
         if (do_v) UNAME_PART("lazybox");
         if (do_m) UNAME_PART(LB_MACHINE);
+        if (do_p) UNAME_PART(LB_MACHINE);
+        if (do_i) UNAME_PART(LB_MACHINE);
+        if (do_o) UNAME_PART(
+#if defined(_WIN32)
+            "Windows"
+#else
+            "GNU/Linux"
+#endif
+        );
         lb_puts_fd(ctx->fd_out, line);
         lb_puts_fd(ctx->fd_out, "\n");
     }
@@ -180,9 +192,17 @@ int lb_applet_date(lb_ctx_t *ctx, int argc, char **argv) {
     const char *fmt = "%a %b %e %H:%M:%S UTC %Y";
     char out[512];
     int i;
-    int64_t when = (int64_t)time(NULL);
+    int64_t when = lb_epoch_sec();
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-u") == 0 || strcmp(argv[i], "--utc") == 0) continue;
+        if (strcmp(argv[i], "-R") == 0) {
+            fmt = "%a, %d %b %Y %H:%M:%S +0000";
+            continue;
+        }
+        if (strcmp(argv[i], "-I") == 0 || strncmp(argv[i], "-I", 2) == 0) {
+            fmt = "%Y-%m-%d";
+            continue;
+        }
         if (strcmp(argv[i], "-d") == 0 && i + 1 < argc) {
             long long epoch = lb_date_parse(argv[++i]);
             if (epoch < 0) {

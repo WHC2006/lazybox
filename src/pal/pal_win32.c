@@ -1747,3 +1747,316 @@ int lb_setgid(int gid) {
     (void)gid;
     return 0;
 }
+
+int lb_flock_fd(int fd, int shared, int unlock, int nonblock) {
+    HANDLE h = (HANDLE)_get_osfhandle(fd);
+    OVERLAPPED ov;
+    DWORD flags = 0;
+    memset(&ov, 0, sizeof(ov));
+    if (h == INVALID_HANDLE_VALUE) {
+        set_err("bad fd");
+        return -1;
+    }
+    if (unlock) {
+        if (!UnlockFileEx(h, 0, 0xffffffffu, 0xffffffffu, &ov)) {
+            set_err("unlock failed");
+            return -1;
+        }
+        return 0;
+    }
+    if (!shared) flags |= LOCKFILE_EXCLUSIVE_LOCK;
+    if (nonblock) flags |= LOCKFILE_FAIL_IMMEDIATELY;
+    if (!LockFileEx(h, flags, 0, 0xffffffffu, 0xffffffffu, &ov)) {
+        set_err("lock failed");
+        return -1;
+    }
+    return 0;
+}
+
+int lb_xattr_list(const char *path, char *buf, size_t n, int nofollow) {
+    (void)path; (void)nofollow;
+    if (buf && n) buf[0] = 0;
+    return 0;
+}
+
+int lb_xattr_get(const char *path, const char *name, void *buf, size_t n, int nofollow) {
+    char stream[LB_PATH_MAX];
+    int fd, r;
+    (void)nofollow;
+    snprintf(stream, sizeof(stream), "%s:%s", path, name ? name : "");
+    fd = lb_open(stream, LB_O_RDONLY, 0);
+    if (fd < 0) return -1;
+    r = lb_read(fd, buf, n);
+    lb_close(fd);
+    return r;
+}
+
+int lb_xattr_set(const char *path, const char *name, const void *buf, size_t n, int nofollow) {
+    char stream[LB_PATH_MAX];
+    int fd, rc;
+    (void)nofollow;
+    snprintf(stream, sizeof(stream), "%s:%s", path, name ? name : "");
+    fd = lb_open(stream, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0666);
+    if (fd < 0) return -1;
+    rc = lb_write(fd, buf, n) < 0 ? -1 : 0;
+    lb_close(fd);
+    return rc;
+}
+
+int lb_xattr_remove(const char *path, const char *name, int nofollow) {
+    char stream[LB_PATH_MAX];
+    (void)nofollow;
+    snprintf(stream, sizeof(stream), "%s:%s", path, name ? name : "");
+    return lb_unlink(stream);
+}
+
+int lb_junction(const char *target, const char *name) {
+    return lb_symlink(target, name);
+}
+
+int lb_random(void *buf, size_t n) {
+    unsigned char *p = buf;
+    size_t i;
+    static unsigned seed;
+    if (!seed) seed = (unsigned)GetTickCount() ^ (unsigned)GetCurrentProcessId();
+    for (i = 0; i < n; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        p[i] = (unsigned char)(seed >> 16);
+    }
+    return 0;
+}
+
+long long lb_epoch_sec(void) {
+    FILETIME ft;
+    ULARGE_INTEGER u;
+    GetSystemTimeAsFileTime(&ft);
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    if (u.QuadPart < 116444736000000000ULL) return 0;
+    return (long long)((u.QuadPart - 116444736000000000ULL) / 10000000ULL);
+}
+
+int lb_utime(const char *path, long long atime, long long mtime) {
+    wchar_t *w;
+    HANDLE h;
+    FILETIME fa, fm;
+    ULARGE_INTEGER ua, um;
+    if (wide_path(path, &w) != 0) return -1;
+    h = CreateFileW(w, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) {
+        set_err("utime failed");
+        return -1;
+    }
+    ua.QuadPart = (unsigned long long)atime * 10000000ULL + 116444736000000000ULL;
+    um.QuadPart = (unsigned long long)mtime * 10000000ULL + 116444736000000000ULL;
+    fa.dwLowDateTime = ua.LowPart;
+    fa.dwHighDateTime = ua.HighPart;
+    fm.dwLowDateTime = um.LowPart;
+    fm.dwHighDateTime = um.HighPart;
+    if (!SetFileTime(h, NULL, &fa, &fm)) {
+        CloseHandle(h);
+        set_err("utime failed");
+        return -1;
+    }
+    CloseHandle(h);
+    return 0;
+}
+
+int lb_file_times(const char *path, long long *atime, long long *mtime, long long *ctime) {
+    lb_stat_t st;
+    if (lb_stat(path, &st) != 0) return -1;
+    if (atime) *atime = st.mtime;
+    if (mtime) *mtime = st.mtime;
+    if (ctime) *ctime = st.mtime;
+    return 0;
+}
+
+int lb_sysfs_list(const char *kind, char *buf, size_t n) {
+    (void)kind;
+    if (buf && n) buf[0] = 0;
+    set_err("unsupported");
+    return -1;
+}
+
+int lb_mesg(int set, int *enabled) {
+    (void)set;
+    if (enabled) *enabled = 1;
+    return 0;
+}
+
+int lb_drop_priv(void) { return 0; }
+int lb_is_elevated(void) { return 0; }
+
+int lb_partprobe(const char *path) {
+    lb_stat_t st;
+    if (lb_stat(path, &st) != 0) return -1;
+    return 0;
+}
+
+int lb_fsfreeze(const char *path, int freeze) {
+    (void)path; (void)freeze;
+    set_err("unsupported");
+    return -1;
+}
+
+int lb_fdflush(const char *path) {
+    lb_stat_t st;
+    if (lb_stat(path, &st) != 0) return -1;
+    return 0;
+}
+
+int lb_setarch(int bits) { (void)bits; return 0; }
+int lb_personality_bits(void) { return 64; }
+
+int lb_unshare(int flags) {
+    (void)flags;
+    set_err("unsupported");
+    return -1;
+}
+
+int lb_nsenter(int pid, int flags) {
+    (void)pid; (void)flags;
+    set_err("unsupported");
+    return -1;
+}
+
+int lb_ipcs_list(char *buf, size_t n) {
+    if (buf && n) snprintf(buf, n, "no sysvipc objects\n");
+    return 0;
+}
+
+int lb_ipcrm(const char *kind, int id) {
+    (void)kind; (void)id;
+    set_err("unsupported");
+    return -1;
+}
+
+int lb_adjtimex(char *buf, size_t n, int set, long offset) {
+    (void)set; (void)offset;
+    snprintf(buf, n, "offset 0 freq 0 status 0\n");
+    return 0;
+}
+
+int lb_rfkill_list(char *buf, size_t n) {
+    return lb_sysfs_list("rfkill", buf, n);
+}
+
+int lb_runlevel(char *buf, size_t n) {
+    snprintf(buf, n, "unknown\n");
+    return 0;
+}
+
+int lb_wall(const char *msg) { (void)msg; return 0; }
+
+int lb_fs_info(const char *path, unsigned long *total_kb, unsigned long *avail_kb,
+               unsigned long *inodes, unsigned long *ifree, char *type, size_t typen) {
+    wchar_t *w;
+    ULARGE_INTEGER avail, total, freeb;
+    char root[8] = "C:\\";
+    char fsname[64];
+    if (wide_path(path, &w) != 0) return -1;
+    if (!GetDiskFreeSpaceExW(w, &avail, &total, &freeb)) {
+        free(w);
+        set_err("df failed");
+        return -1;
+    }
+    if (w[0] && w[1] == L':') {
+        root[0] = (char)w[0];
+    }
+    free(w);
+    if (total_kb) *total_kb = (unsigned long)(total.QuadPart / 1024);
+    if (avail_kb) *avail_kb = (unsigned long)(avail.QuadPart / 1024);
+    if (inodes) *inodes = 0;
+    if (ifree) *ifree = 0;
+    fsname[0] = 0;
+    GetVolumeInformationA(root, NULL, 0, NULL, NULL, NULL, fsname, sizeof(fsname));
+    if (type && typen) snprintf(type, typen, "%s", fsname[0] ? fsname : "fs");
+    return 0;
+}
+
+int lb_group_ids(char *buf, size_t n) {
+    if (!buf || n == 0) return -1;
+    snprintf(buf, n, "0");
+    return 0;
+}
+
+int lb_group_name(int gid, char *buf, size_t n) {
+    char user[128];
+    DWORD len = sizeof(user);
+    (void)gid;
+    if (!buf || n == 0) return -1;
+    if (!GetUserNameA(user, &len)) snprintf(user, sizeof(user), "user");
+    snprintf(buf, n, "%s", user);
+    return 0;
+}
+
+int lb_wait_io(int sock, int other, int timeout_ms, int *sock_ready, int *other_ready) {
+    fd_set rf;
+    struct timeval tv;
+    SOCKET s = sock >= 0 ? (SOCKET)_get_osfhandle(sock) : INVALID_SOCKET;
+    int rc;
+    FD_ZERO(&rf);
+    if (sock >= 0) FD_SET(s, &rf);
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    rc = select(0, &rf, NULL, NULL, timeout_ms < 0 ? NULL : &tv);
+    if (sock_ready) *sock_ready = rc > 0;
+    if (other_ready) *other_ready = 0;
+    if (other >= 0) {
+        HANDLE h = (HANDLE)_get_osfhandle(other);
+        DWORD avail = 0;
+        if (PeekNamedPipe(h, NULL, 0, NULL, &avail, NULL) && avail > 0) {
+            if (other_ready) *other_ready = 1;
+        } else if (GetFileType(h) == FILE_TYPE_DISK) {
+            if (other_ready) *other_ready = 1;
+        } else if (!*sock_ready) {
+            DWORD wait = WaitForSingleObject(h, timeout_ms > 0 ? (DWORD)timeout_ms : 50);
+            if (wait == WAIT_OBJECT_0 && other_ready) *other_ready = 1;
+        }
+    }
+    return rc < 0 ? -1 : 0;
+}
+
+int lb_sock_read(int fd, void *buf, size_t n) {
+    SOCKET s = (SOCKET)_get_osfhandle(fd);
+    int r = recv(s, buf, (int)n, 0);
+    if (r < 0) set_err("recv failed");
+    return r;
+}
+
+int lb_sock_write(int fd, const void *buf, size_t n) {
+    SOCKET s = (SOCKET)_get_osfhandle(fd);
+    const char *p = buf;
+    size_t left = n;
+    while (left) {
+        int w = send(s, p, (int)left, 0);
+        if (w <= 0) return -1;
+        p += w;
+        left -= (size_t)w;
+    }
+    return 0;
+}
+
+int lb_http_get_opt(const char *url, char **body, size_t *len, const char *extra, int timeout_ms,
+                    long long offset) {
+    (void)extra; (void)timeout_ms; (void)offset;
+    return lb_http_get(url, body, len);
+}
+
+int lb_nc_relay(const char *host, int port, int listen_mode, int udp, int local_port, int timeout_ms,
+                int probe, int fd_in, int fd_out) {
+    (void)udp; (void)local_port; (void)timeout_ms;
+    if (probe) {
+        int fd;
+        if (listen_mode) return -1;
+        fd = lb_tcp_connect(host, port);
+        if (fd < 0) return -1;
+        lb_close(fd);
+        return 0;
+    }
+    return lb_tcp_relay(host, port, listen_mode, fd_in, fd_out);
+}
+
+int lb_seed_random(const void *buf, size_t n) { (void)buf; (void)n; return 0; }

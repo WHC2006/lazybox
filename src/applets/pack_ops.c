@@ -152,6 +152,81 @@ static const unsigned char MAG_XZ[] = {0xfd, '7', 'z', 'X', 'Z', 0x00, 'L', 'B'}
 static const unsigned char MAG_LZMA[] = {'L', 'Z', 'M', 'A', 'L', 'B'};
 static const unsigned char MAG_LZO[] = {0x89, 'L', 'Z', 'O', 'L', 'B'};
 
+static int codec_is_old(const unsigned char *data, size_t n, const unsigned char *magic, size_t mlen) {
+    return n >= mlen && memcmp(data, magic, mlen) == 0;
+}
+
+static int codec_apply(const unsigned char *data, size_t n, int kind, int decode,
+                       const unsigned char *magic, size_t mlen, unsigned char **out, size_t *on) {
+    if (!decode) {
+        if (kind == 1) return lb_bz2_encode(data, n, out, on);
+        if (kind == 2) return lb_xz_encode(data, n, out, on);
+        if (kind == 3) return lb_lzma_encode(data, n, out, on);
+        return lb_lzop_encode(data, n, out, on);
+    }
+    if (codec_is_old(data, n, magic, mlen))
+        return pack_decode(data, n, magic, mlen, out, on);
+    if (kind == 1) return lb_bz2_decode(data, n, out, on);
+    if (kind == 2) return lb_xz_decode(data, n, out, on);
+    if (kind == 3) return lb_lzma_decode(data, n, out, on);
+    return lb_lzop_decode(data, n, out, on);
+}
+
+static int codec_filter_kind(lb_ctx_t *ctx, int argc, char **argv, int kind, const unsigned char *magic,
+                             size_t mlen, const char *suffix, int decode, int to_stdout) {
+    int i, files = 0, rc = 0;
+    for (i = 1; i < argc; i++) {
+        if (argv[i][0] == '-' && argv[i][1]) continue;
+        files++;
+    }
+    if (!files) {
+        size_t n = 0, on = 0;
+        char *data = slurp_fd(ctx->fd_in, &n);
+        unsigned char *out = NULL;
+        if (!data) return 1;
+        if (codec_apply((unsigned char *)data, n, kind, decode, magic, mlen, &out, &on) != 0) {
+            free(data);
+            return 1;
+        }
+        lb_write_all(ctx->fd_out, out, on);
+        free(out);
+        free(data);
+        return 0;
+    }
+    for (i = 1; i < argc; i++) {
+        size_t n = 0, on = 0;
+        char *data;
+        unsigned char *out = NULL;
+        char dest[LB_PATH_MAX];
+        if (argv[i][0] == '-' && argv[i][1]) continue;
+        data = slurp_path(ctx, argv[i], &n);
+        if (!data) {
+            rc = 1;
+            continue;
+        }
+        if (codec_apply((unsigned char *)data, n, kind, decode, magic, mlen, &out, &on) != 0) {
+            free(data);
+            rc = 1;
+            continue;
+        }
+        if (to_stdout) {
+            lb_write_all(ctx->fd_out, out, on);
+        } else if (decode) {
+            size_t len = strlen(argv[i]);
+            size_t sl = strlen(suffix);
+            snprintf(dest, sizeof(dest), "%s", argv[i]);
+            if (len > sl && strcmp(argv[i] + len - sl, suffix) == 0) dest[len - sl] = 0;
+            if (write_path(ctx, dest, out, on) != 0) rc = 1;
+        } else {
+            snprintf(dest, sizeof(dest), "%s%s", argv[i], suffix);
+            if (write_path(ctx, dest, out, on) != 0) rc = 1;
+        }
+        free(out);
+        free(data);
+    }
+    return rc;
+}
+
 static int codec_filter(lb_ctx_t *ctx, int argc, char **argv, const unsigned char *magic, size_t mlen,
                         const char *suffix, int decode, int to_stdout) {
     int i;
@@ -235,7 +310,7 @@ int lb_applet_bzip2(lb_ctx_t *ctx, int argc, char **argv) {
     codec_args(argc, argv, &decode, &out);
     if (strcmp(self, "bunzip2") == 0 || strcmp(self, "bzcat") == 0) decode = 1;
     if (strcmp(self, "bzcat") == 0) out = 1;
-    return codec_filter(ctx, argc, argv, MAG_BZ, sizeof(MAG_BZ), ".bz2", decode, out);
+    return codec_filter_kind(ctx, argc, argv, 1, MAG_BZ, sizeof(MAG_BZ), ".bz2", decode, out);
 }
 
 int lb_applet_bunzip2(lb_ctx_t *ctx, int argc, char **argv) {
@@ -252,7 +327,7 @@ int lb_applet_xz(lb_ctx_t *ctx, int argc, char **argv) {
     codec_args(argc, argv, &decode, &out);
     if (strcmp(self, "unxz") == 0 || strcmp(self, "xzcat") == 0) decode = 1;
     if (strcmp(self, "xzcat") == 0) out = 1;
-    return codec_filter(ctx, argc, argv, MAG_XZ, sizeof(MAG_XZ), ".xz", decode, out);
+    return codec_filter_kind(ctx, argc, argv, 2, MAG_XZ, sizeof(MAG_XZ), ".xz", decode, out);
 }
 
 int lb_applet_unxz(lb_ctx_t *ctx, int argc, char **argv) { return lb_applet_xz(ctx, argc, argv); }
@@ -264,7 +339,7 @@ int lb_applet_lzma(lb_ctx_t *ctx, int argc, char **argv) {
     codec_args(argc, argv, &decode, &out);
     if (strcmp(self, "unlzma") == 0 || strcmp(self, "lzcat") == 0) decode = 1;
     if (strcmp(self, "lzcat") == 0) out = 1;
-    return codec_filter(ctx, argc, argv, MAG_LZMA, sizeof(MAG_LZMA), ".lzma", decode, out);
+    return codec_filter_kind(ctx, argc, argv, 3, MAG_LZMA, sizeof(MAG_LZMA), ".lzma", decode, out);
 }
 
 int lb_applet_unlzma(lb_ctx_t *ctx, int argc, char **argv) { return lb_applet_lzma(ctx, argc, argv); }
@@ -276,7 +351,7 @@ int lb_applet_lzop(lb_ctx_t *ctx, int argc, char **argv) {
     codec_args(argc, argv, &decode, &out);
     if (strcmp(self, "unlzop") == 0 || strcmp(self, "lzopcat") == 0) decode = 1;
     if (strcmp(self, "lzopcat") == 0) out = 1;
-    return codec_filter(ctx, argc, argv, MAG_LZO, sizeof(MAG_LZO), ".lzo", decode, out);
+    return codec_filter_kind(ctx, argc, argv, 4, MAG_LZO, sizeof(MAG_LZO), ".lzo", decode, out);
 }
 
 int lb_applet_unlzop(lb_ctx_t *ctx, int argc, char **argv) { return lb_applet_lzop(ctx, argc, argv); }

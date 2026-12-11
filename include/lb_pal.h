@@ -251,6 +251,46 @@ int lb_fgconsole(int *n);
 int lb_kbd_mode(int set, int *mode);
 int lb_console_beep(int freq, int ms);
 
+int lb_flock_fd(int fd, int shared, int unlock, int nonblock);
+int lb_xattr_list(const char *path, char *buf, size_t n, int nofollow);
+int lb_xattr_get(const char *path, const char *name, void *buf, size_t n, int nofollow);
+int lb_xattr_set(const char *path, const char *name, const void *buf, size_t n, int nofollow);
+int lb_xattr_remove(const char *path, const char *name, int nofollow);
+int lb_junction(const char *target, const char *name);
+int lb_random(void *buf, size_t n);
+long long lb_epoch_sec(void);
+int lb_utime(const char *path, long long atime, long long mtime);
+int lb_file_times(const char *path, long long *atime, long long *mtime, long long *ctime);
+int lb_sysfs_list(const char *kind, char *buf, size_t n);
+int lb_mesg(int set, int *enabled);
+int lb_drop_priv(void);
+int lb_is_elevated(void);
+int lb_partprobe(const char *path);
+int lb_fsfreeze(const char *path, int freeze);
+int lb_fdflush(const char *path);
+int lb_setarch(int bits);
+int lb_unshare(int flags);
+int lb_nsenter(int pid, int flags);
+int lb_ipcs_list(char *buf, size_t n);
+int lb_ipcrm(const char *kind, int id);
+int lb_adjtimex(char *buf, size_t n, int set, long offset);
+int lb_rfkill_list(char *buf, size_t n);
+int lb_runlevel(char *buf, size_t n);
+int lb_wall(const char *msg);
+int lb_seed_random(const void *buf, size_t n);
+int lb_personality_bits(void);
+int lb_fs_info(const char *path, unsigned long *total_kb, unsigned long *avail_kb,
+               unsigned long *inodes, unsigned long *ifree, char *type, size_t typen);
+int lb_group_ids(char *buf, size_t n);
+int lb_group_name(int gid, char *buf, size_t n);
+int lb_http_get_opt(const char *url, char **body, size_t *len, const char *extra, int timeout_ms,
+                    long long offset);
+int lb_nc_relay(const char *host, int port, int listen_mode, int udp, int local_port, int timeout_ms,
+                int probe, int fd_in, int fd_out);
+int lb_sock_read(int fd, void *buf, size_t n);
+int lb_sock_write(int fd, const void *buf, size_t n);
+int lb_wait_io(int sock, int other, int timeout_ms, int *sock_ready, int *other_ready);
+
 #ifdef __cplusplus
 }
 #endif

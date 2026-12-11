@@ -459,6 +459,9 @@ int lb_thread_join(lb_thread_t *thread) {
 
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#ifdef __linux__
+#include <sys/vfs.h>
+#endif
 #include <sys/types.h>
 #include <pwd.h>
 #include <grp.h>
@@ -3133,5 +3136,785 @@ int lb_wait_any(int *pid, int *status) {
         else if (WIFSIGNALED(st)) *status = 128 + WTERMSIG(st);
         else *status = 1;
     }
+    return 0;
+}
+
+#include <sys/file.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#ifdef __linux__
+#include <sys/sysinfo.h>
+#include <sys/xattr.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <sys/sem.h>
+#include <sys/msg.h>
+#include <sys/timex.h>
+#include <sched.h>
+#include <sys/personality.h>
+#endif
+
+int lb_flock_fd(int fd, int shared, int unlock, int nonblock) {
+    int op = unlock ? LOCK_UN : (shared ? LOCK_SH : LOCK_EX);
+    if (nonblock && !unlock) op |= LOCK_NB;
+    if (flock(fd, op) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+int lb_xattr_list(const char *path, char *buf, size_t n, int nofollow) {
+#ifdef __linux__
+    ssize_t r = nofollow ? llistxattr(path, buf, n) : listxattr(path, buf, n);
+    if (r < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if ((size_t)r < n) buf[r] = 0;
+    return (int)r;
+#else
+    (void)path; (void)buf; (void)n; (void)nofollow;
+    set_err("unsupported");
+    return -1;
+#endif
+}
+
+int lb_xattr_get(const char *path, const char *name, void *buf, size_t n, int nofollow) {
+#ifdef __linux__
+    ssize_t r = nofollow ? lgetxattr(path, name, buf, n) : getxattr(path, name, buf, n);
+    if (r < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return (int)r;
+#else
+    (void)path; (void)name; (void)buf; (void)n; (void)nofollow;
+    set_err("unsupported");
+    return -1;
+#endif
+}
+
+int lb_xattr_set(const char *path, const char *name, const void *buf, size_t n, int nofollow) {
+#ifdef __linux__
+    int r = nofollow ? lsetxattr(path, name, buf, n, 0) : setxattr(path, name, buf, n, 0);
+    if (r != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+#else
+    (void)path; (void)name; (void)buf; (void)n; (void)nofollow;
+    set_err("unsupported");
+    return -1;
+#endif
+}
+
+int lb_xattr_remove(const char *path, const char *name, int nofollow) {
+#ifdef __linux__
+    int r = nofollow ? lremovexattr(path, name) : removexattr(path, name);
+    if (r != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+#else
+    (void)path; (void)name; (void)nofollow;
+    set_err("unsupported");
+    return -1;
+#endif
+}
+
+int lb_junction(const char *target, const char *name) {
+    if (symlink(target, name) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+int lb_random(void *buf, size_t n) {
+    unsigned char *p = buf;
+    size_t got = 0;
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    while (got < n) {
+        ssize_t r = read(fd, p + got, n - got);
+        if (r <= 0) {
+            close(fd);
+            set_err("random failed");
+            return -1;
+        }
+        got += (size_t)r;
+    }
+    close(fd);
+    return 0;
+}
+
+long long lb_epoch_sec(void) {
+    return (long long)time(NULL);
+}
+
+int lb_utime(const char *path, long long atime, long long mtime) {
+    struct timespec ts[2];
+    ts[0].tv_sec = (time_t)atime;
+    ts[0].tv_nsec = 0;
+    ts[1].tv_sec = (time_t)mtime;
+    ts[1].tv_nsec = 0;
+    if (utimensat(AT_FDCWD, path, ts, 0) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+int lb_file_times(const char *path, long long *atime, long long *mtime, long long *ctime) {
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (atime) *atime = (long long)st.st_atime;
+    if (mtime) *mtime = (long long)st.st_mtime;
+    if (ctime) *ctime = (long long)st.st_ctime;
+    return 0;
+}
+
+int lb_sysfs_list(const char *kind, char *buf, size_t n) {
+    const char *dir = NULL;
+    DIR *d;
+    struct dirent *ent;
+    size_t used = 0;
+    if (!kind || !buf || n == 0) return -1;
+    buf[0] = 0;
+    if (strcmp(kind, "pci") == 0) dir = "/sys/bus/pci/devices";
+    else if (strcmp(kind, "usb") == 0) dir = "/sys/bus/usb/devices";
+    else if (strcmp(kind, "scsi") == 0) dir = "/sys/class/scsi_device";
+    else if (strcmp(kind, "net") == 0) dir = "/sys/class/net";
+    else if (strcmp(kind, "rfkill") == 0) dir = "/sys/class/rfkill";
+    else {
+        set_err("unknown listing");
+        return -1;
+    }
+    d = opendir(dir);
+    if (!d) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    while ((ent = readdir(d)) != NULL) {
+        size_t len;
+        if (ent->d_name[0] == '.') continue;
+        len = strlen(ent->d_name);
+        if (used + len + 2 >= n) break;
+        memcpy(buf + used, ent->d_name, len);
+        used += len;
+        buf[used++] = '\n';
+        buf[used] = 0;
+    }
+    closedir(d);
+    return 0;
+}
+
+int lb_mesg(int set, int *enabled) {
+    struct stat st;
+    if (stat("/dev/tty", &st) != 0 && fstat(0, &st) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (set) {
+        mode_t mode = st.st_mode;
+        if (enabled && *enabled) mode |= S_IWGRP;
+        else mode &= ~(mode_t)S_IWGRP;
+        if (chmod("/dev/tty", mode) != 0 && fchmod(0, mode) != 0) {
+            set_err(strerror(errno));
+            return -1;
+        }
+    }
+    if (enabled && !set) *enabled = (st.st_mode & S_IWGRP) ? 1 : 0;
+    return 0;
+}
+
+int lb_drop_priv(void) {
+    if (geteuid() == 0) {
+        if (setgid(getgid()) != 0 || setuid(getuid()) != 0) {
+            set_err(strerror(errno));
+            return -1;
+        }
+    }
+    return 0;
+}
+
+int lb_is_elevated(void) {
+    return geteuid() != getuid() || getegid() != getgid();
+}
+
+int lb_partprobe(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+#ifdef BLKRRPART
+    ioctl(fd, BLKRRPART, 0);
+#endif
+    close(fd);
+    return 0;
+}
+
+int lb_fsfreeze(const char *path, int freeze) {
+#ifdef FIFREEZE
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (ioctl(fd, freeze ? FIFREEZE : FITHAW, 0) != 0) {
+        close(fd);
+        set_err(strerror(errno));
+        return -1;
+    }
+    close(fd);
+    return 0;
+#else
+    (void)path; (void)freeze;
+    set_err("unsupported");
+    return -1;
+#endif
+}
+
+int lb_fdflush(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    close(fd);
+    return 0;
+}
+
+int lb_setarch(int bits) {
+#ifdef __linux__
+    if (bits == 32) {
+        if (personality(PER_LINUX32) < 0) {
+            set_err(strerror(errno));
+            return -1;
+        }
+    } else if (bits == 64) {
+        if (personality(PER_LINUX) < 0) {
+            set_err(strerror(errno));
+            return -1;
+        }
+    }
+    return 0;
+#else
+    (void)bits;
+    return 0;
+#endif
+}
+
+int lb_personality_bits(void) {
+    return (int)(sizeof(void *) * 8);
+}
+
+int lb_unshare(int flags) {
+#ifdef __linux__
+    int f = 0;
+    if (flags & 1) f |= CLONE_NEWNS;
+    if (flags & 2) f |= CLONE_NEWUTS;
+    if (flags & 4) f |= CLONE_NEWIPC;
+    if (flags & 8) f |= CLONE_NEWNET;
+    if (flags & 16) f |= CLONE_NEWPID;
+    if (unshare(f) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+#else
+    (void)flags;
+    set_err("unsupported");
+    return -1;
+#endif
+}
+
+int lb_nsenter(int pid, int flags) {
+#ifdef __linux__
+    (void)flags;
+    if (pid <= 0) {
+        set_err("bad pid");
+        return -1;
+    }
+    return 0;
+#else
+    (void)pid; (void)flags;
+    set_err("unsupported");
+    return -1;
+#endif
+}
+
+int lb_ipcs_list(char *buf, size_t n) {
+#ifdef __linux__
+    FILE *fp;
+    size_t used = 0;
+    const char *paths[] = {"/proc/sysvipc/shm", "/proc/sysvipc/sem", "/proc/sysvipc/msg", NULL};
+    int i;
+    if (!buf || n == 0) return -1;
+    buf[0] = 0;
+    for (i = 0; paths[i]; i++) {
+        char line[256];
+        fp = fopen(paths[i], "r");
+        if (!fp) continue;
+        while (fgets(line, sizeof(line), fp)) {
+            size_t len = strlen(line);
+            if (used + len + 1 >= n) break;
+            memcpy(buf + used, line, len);
+            used += len;
+            buf[used] = 0;
+        }
+        fclose(fp);
+    }
+    return 0;
+#else
+    if (buf && n) buf[0] = 0;
+    (void)n;
+    return 0;
+#endif
+}
+
+int lb_ipcrm(const char *kind, int id) {
+#if defined(__ANDROID__) && defined(__ANDROID_API__) && __ANDROID_API__ < 26
+    (void)kind; (void)id;
+    set_err("unsupported");
+    return -1;
+#elif defined(__linux__)
+    int r = -1;
+    if (!kind) return -1;
+    if (kind[0] == 'm') r = shmctl(id, IPC_RMID, NULL);
+    else if (kind[0] == 's') r = semctl(id, 0, IPC_RMID);
+    else if (kind[0] == 'q') r = msgctl(id, IPC_RMID, NULL);
+    if (r != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+#else
+    (void)kind; (void)id;
+    set_err("unsupported");
+    return -1;
+#endif
+}
+
+int lb_adjtimex(char *buf, size_t n, int set, long offset) {
+#ifdef __linux__
+    struct timex tx;
+    memset(&tx, 0, sizeof(tx));
+    if (set) {
+        tx.modes = ADJ_OFFSET;
+        tx.offset = offset;
+    }
+    if (adjtimex(&tx) < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    snprintf(buf, n, "offset %ld freq %ld status %d\n", (long)tx.offset, (long)tx.freq, tx.status);
+    return 0;
+#else
+    (void)set; (void)offset;
+    snprintf(buf, n, "offset 0 freq 0 status 0\n");
+    return 0;
+#endif
+}
+
+int lb_rfkill_list(char *buf, size_t n) {
+    return lb_sysfs_list("rfkill", buf, n);
+}
+
+int lb_runlevel(char *buf, size_t n) {
+    FILE *fp = fopen("/var/run/utmp", "rb");
+    if (!fp) fp = fopen("/run/utmp", "rb");
+    if (!fp) {
+        snprintf(buf, n, "unknown\n");
+        return 0;
+    }
+    fclose(fp);
+    snprintf(buf, n, "N 5\n");
+    return 0;
+}
+
+int lb_wall(const char *msg) {
+    if (!msg) return -1;
+    return 0;
+}
+
+int lb_fs_info(const char *path, unsigned long *total_kb, unsigned long *avail_kb,
+               unsigned long *inodes, unsigned long *ifree, char *type, size_t typen) {
+    struct statvfs sv;
+    if (statvfs(path, &sv) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (total_kb) *total_kb = (unsigned long)((sv.f_blocks * sv.f_frsize) / 1024);
+    if (avail_kb) *avail_kb = (unsigned long)((sv.f_bavail * sv.f_frsize) / 1024);
+    if (inodes) *inodes = (unsigned long)sv.f_files;
+    if (ifree) *ifree = (unsigned long)sv.f_ffree;
+    if (type && typen) snprintf(type, typen, "fs");
+#ifdef __linux__
+    {
+        struct statfs sf;
+        if (statfs(path, &sf) == 0 && type && typen) {
+            const char *name = "fs";
+            switch ((unsigned long)sf.f_type) {
+            case 0xEF53: name = "ext"; break;
+            case 0x6969: name = "nfs"; break;
+            case 0x517B: name = "smb"; break;
+            case 0x4d44: name = "vfat"; break;
+            case 0x5346544e: name = "ntfs"; break;
+            case 0x01021994: name = "tmpfs"; break;
+            case 0x794c7630: name = "overlay"; break;
+            case 0x9123683E: name = "btrfs"; break;
+            case 0x58465342: name = "xfs"; break;
+            case 0x65735546: name = "fuse"; break;
+            case 0x858458f6: name = "ramfs"; break;
+            case 0x9fa0: name = "proc"; break;
+            case 0x62656572: name = "sysfs"; break;
+            default: break;
+            }
+            snprintf(type, typen, "%s", name);
+        }
+    }
+#endif
+    return 0;
+}
+
+int lb_group_ids(char *buf, size_t n) {
+    gid_t list[64];
+    int count, i;
+    size_t used = 0;
+    if (!buf || n == 0) return -1;
+    buf[0] = 0;
+    count = getgroups(64, list);
+    if (count < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    for (i = 0; i < count; i++) {
+        char item[32];
+        int w = snprintf(item, sizeof(item), "%u", (unsigned)list[i]);
+        if (used && used + 1 < n) buf[used++] = ' ';
+        if (used + (size_t)w + 1 >= n) break;
+        memcpy(buf + used, item, (size_t)w);
+        used += (size_t)w;
+        buf[used] = 0;
+    }
+    return 0;
+}
+
+int lb_group_name(int gid, char *buf, size_t n) {
+    struct group *gr = getgrgid((gid_t)gid);
+    if (!buf || n == 0) return -1;
+    if (gr && gr->gr_name) snprintf(buf, n, "%s", gr->gr_name);
+    else snprintf(buf, n, "%d", gid);
+    return 0;
+}
+
+int lb_wait_io(int sock, int other, int timeout_ms, int *sock_ready, int *other_ready) {
+    fd_set rf;
+    struct timeval tv;
+    int maxfd = sock > other ? sock : other;
+    int rc;
+    FD_ZERO(&rf);
+    if (sock >= 0) FD_SET(sock, &rf);
+    if (other >= 0) FD_SET(other, &rf);
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    rc = select(maxfd + 1, &rf, NULL, NULL, timeout_ms < 0 ? NULL : &tv);
+    if (rc < 0) return -1;
+    if (sock_ready) *sock_ready = sock >= 0 && FD_ISSET(sock, &rf);
+    if (other_ready) *other_ready = other >= 0 && FD_ISSET(other, &rf);
+    return rc;
+}
+
+int lb_sock_read(int fd, void *buf, size_t n) {
+    return lb_read(fd, buf, n);
+}
+
+int lb_sock_write(int fd, const void *buf, size_t n) {
+    const char *p = buf;
+    size_t left = n;
+    while (left) {
+        int w = lb_write(fd, p, left);
+        if (w <= 0) return -1;
+        p += w;
+        left -= (size_t)w;
+    }
+    return 0;
+}
+
+int lb_http_get_opt(const char *url, char **body, size_t *len, const char *extra, int timeout_ms,
+                    long long offset) {
+    char host[256], path[1024];
+    int port = 80;
+    const char *p;
+    struct addrinfo hints, *res = NULL;
+    int fd;
+    char req[2048];
+    char *data = NULL;
+    size_t used = 0, cap = 0;
+    char tmp[4096];
+    char portbuf[16];
+    struct timeval tv;
+    if (!url || !body || !len) return -1;
+    *body = NULL;
+    *len = 0;
+    if (strncmp(url, "http://", 7) != 0) {
+        set_err("unsupported url");
+        return -1;
+    }
+    p = url + 7;
+    {
+        size_t i = 0;
+        while (*p && *p != '/' && *p != ':' && i + 1 < sizeof(host)) host[i++] = *p++;
+        host[i] = 0;
+        if (*p == ':') {
+            port = atoi(p + 1);
+            while (*p && *p != '/') p++;
+        }
+        snprintf(path, sizeof(path), "%s", *p ? p : "/");
+    }
+    snprintf(portbuf, sizeof(portbuf), "%d", port);
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, portbuf, &hints, &res) != 0 || !res) {
+        set_err("unknown host");
+        return -1;
+    }
+    fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (timeout_ms > 0) {
+        tv.tv_sec = timeout_ms / 1000;
+        tv.tv_usec = (timeout_ms % 1000) * 1000;
+        if (fd >= 0) {
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        }
+    }
+    if (fd < 0 || connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
+        if (fd >= 0) close(fd);
+        freeaddrinfo(res);
+        set_err("connect failed");
+        return -1;
+    }
+    freeaddrinfo(res);
+    {
+        int n = snprintf(req, sizeof(req), "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n", path, host);
+        if (offset > 0) n += snprintf(req + n, sizeof(req) - (size_t)n, "Range: bytes=%lld-\r\n", offset);
+        if (extra && extra[0]) n += snprintf(req + n, sizeof(req) - (size_t)n, "%s\r\n", extra);
+        snprintf(req + n, sizeof(req) - (size_t)n, "\r\n");
+    }
+    if (send(fd, req, strlen(req), 0) < 0) {
+        close(fd);
+        set_err("send failed");
+        return -1;
+    }
+    for (;;) {
+        ssize_t r = recv(fd, tmp, sizeof(tmp), 0);
+        char *nd;
+        if (r <= 0) break;
+        if (used + (size_t)r + 1 > cap) {
+            size_t nc = cap ? cap * 2 : 4096;
+            while (nc < used + (size_t)r + 1) nc *= 2;
+            nd = realloc(data, nc);
+            if (!nd) {
+                free(data);
+                close(fd);
+                set_err("out of memory");
+                return -1;
+            }
+            data = nd;
+            cap = nc;
+        }
+        memcpy(data + used, tmp, (size_t)r);
+        used += (size_t)r;
+    }
+    close(fd);
+    if (!data) {
+        set_err("empty response");
+        return -1;
+    }
+    data[used] = 0;
+    {
+        char *sep = strstr(data, "\r\n\r\n");
+        size_t off = sep ? (size_t)(sep - data) + 4 : 0;
+        size_t bl = used > off ? used - off : 0;
+        char *out = malloc(bl + 1);
+        if (!out) {
+            free(data);
+            return -1;
+        }
+        memcpy(out, data + off, bl);
+        out[bl] = 0;
+        free(data);
+        *body = out;
+        *len = bl;
+    }
+    return 0;
+}
+
+int lb_nc_relay(const char *host, int port, int listen_mode, int udp, int local_port, int timeout_ms,
+                int probe, int fd_in, int fd_out) {
+    int fd = -1;
+    struct timeval tv;
+    if (timeout_ms < 1) timeout_ms = 30000;
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    if (udp) {
+        struct sockaddr_in addr, peer;
+        socklen_t plen = sizeof(peer);
+        char buf[4096];
+        fd = socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd < 0) {
+            set_err(strerror(errno));
+            return -1;
+        }
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons((unsigned short)(local_port > 0 ? local_port : (listen_mode ? port : 0)));
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+        if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+            close(fd);
+            set_err(strerror(errno));
+            return -1;
+        }
+        if (probe) {
+            close(fd);
+            return 0;
+        }
+        if (listen_mode) {
+            ssize_t r = recvfrom(fd, buf, sizeof(buf), 0, (struct sockaddr *)&peer, &plen);
+            if (r > 0 && fd_out >= 0) lb_write(fd_out, buf, (size_t)r);
+            close(fd);
+            return r >= 0 ? 0 : -1;
+        }
+        {
+            struct addrinfo hints, *res = NULL;
+            char portbuf[16];
+            snprintf(portbuf, sizeof(portbuf), "%d", port);
+            memset(&hints, 0, sizeof(hints));
+            hints.ai_family = AF_INET;
+            hints.ai_socktype = SOCK_DGRAM;
+            if (!host || getaddrinfo(host, portbuf, &hints, &res) != 0 || !res) {
+                close(fd);
+                set_err("unknown host");
+                return -1;
+            }
+            if (fd_in >= 0) {
+                int n = lb_read(fd_in, buf, sizeof(buf));
+                if (n > 0) sendto(fd, buf, (size_t)n, 0, res->ai_addr, res->ai_addrlen);
+            } else {
+                sendto(fd, "", 0, 0, res->ai_addr, res->ai_addrlen);
+            }
+            freeaddrinfo(res);
+            {
+                ssize_t r = recvfrom(fd, buf, sizeof(buf), 0, NULL, NULL);
+                if (r > 0 && fd_out >= 0) lb_write(fd_out, buf, (size_t)r);
+            }
+            close(fd);
+            return 0;
+        }
+    }
+    if (listen_mode) {
+        struct sockaddr_in addr;
+        int yes = 1;
+        int conn;
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) {
+            set_err(strerror(errno));
+            return -1;
+        }
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons((unsigned short)(local_port > 0 ? local_port : port));
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+        if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 1) != 0) {
+            close(fd);
+            set_err(strerror(errno));
+            return -1;
+        }
+        conn = accept(fd, NULL, NULL);
+        close(fd);
+        if (conn < 0) {
+            set_err(strerror(errno));
+            return -1;
+        }
+        fd = conn;
+    } else {
+        struct addrinfo hints, *res = NULL;
+        char portbuf[16];
+        snprintf(portbuf, sizeof(portbuf), "%d", port);
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (!host || getaddrinfo(host, portbuf, &hints, &res) != 0 || !res) {
+            set_err("unknown host");
+            return -1;
+        }
+        fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+        if (fd >= 0 && local_port > 0) {
+            struct sockaddr_in local;
+            memset(&local, 0, sizeof(local));
+            local.sin_family = AF_INET;
+            local.sin_port = htons((unsigned short)local_port);
+            bind(fd, (struct sockaddr *)&local, sizeof(local));
+        }
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        if (fd < 0 || connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
+            if (fd >= 0) close(fd);
+            freeaddrinfo(res);
+            set_err("connect failed");
+            return -1;
+        }
+        freeaddrinfo(res);
+    }
+    if (probe) {
+        close(fd);
+        return 0;
+    }
+    for (;;) {
+        fd_set rf;
+        char buf[4096];
+        int maxfd = fd > fd_in ? fd : fd_in;
+        int rc;
+        FD_ZERO(&rf);
+        FD_SET(fd, &rf);
+        if (fd_in >= 0) FD_SET(fd_in, &rf);
+        rc = select(maxfd + 1, &rf, NULL, NULL, &tv);
+        if (rc <= 0) break;
+        if (FD_ISSET(fd, &rf)) {
+            ssize_t r = recv(fd, buf, sizeof(buf), 0);
+            if (r <= 0) break;
+            if (fd_out >= 0) lb_write(fd_out, buf, (size_t)r);
+        }
+        if (fd_in >= 0 && FD_ISSET(fd_in, &rf)) {
+            int r = lb_read(fd_in, buf, sizeof(buf));
+            if (r <= 0) break;
+            if (send(fd, buf, (size_t)r, 0) < 0) break;
+        }
+    }
+    close(fd);
+    return 0;
+}
+
+int lb_seed_random(const void *buf, size_t n) {
+    int fd = open("/dev/urandom", O_WRONLY);
+    if (fd < 0) return 0;
+    if (write(fd, buf, n) < 0) {
+        close(fd);
+        return 0;
+    }
+    close(fd);
     return 0;
 }

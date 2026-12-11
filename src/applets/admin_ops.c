@@ -236,8 +236,11 @@ static unsigned long du_walk(const char *path) {
     return total;
 }
 
+static int du_mib;
+
 static void du_print(lb_ctx_t *ctx, unsigned long n, const char *name, int human) {
     char line[LB_PATH_MAX + 48];
+    if (du_mib) n = (n + 1023) / 1024;
     if (human) {
         if (n >= 1024UL * 1024UL) snprintf(line, sizeof(line), "%.1fG\t%s\n", (double)n / (1024.0 * 1024.0), name);
         else if (n >= 1024UL) snprintf(line, sizeof(line), "%.1fM\t%s\n", (double)n / 1024.0, name);
@@ -271,8 +274,10 @@ static void du_files(lb_ctx_t *ctx, const char *path, const char *shown, int hum
 }
 
 int lb_applet_du(lb_ctx_t *ctx, int argc, char **argv) {
-    int i, rc = 0, human = 0, summary = 0, all = 0;
+    int i, rc = 0, human = 0, summary = 0, all = 0, grand = 0;
     int paths = 0;
+    unsigned long total = 0;
+    du_mib = 0;
     for (i = 1; i < argc; i++) {
         if (argv[i][0] != '-' || !argv[i][1]) {
             paths++;
@@ -281,25 +286,35 @@ int lb_applet_du(lb_ctx_t *ctx, int argc, char **argv) {
         if (strchr(argv[i], 'h')) human = 1;
         if (strchr(argv[i], 's')) summary = 1;
         if (strchr(argv[i], 'a')) all = 1;
+        if (strchr(argv[i], 'm')) du_mib = 1;
+        if (strchr(argv[i], 'k')) du_mib = 0;
+        if (strchr(argv[i], 'c')) grand = 1;
     }
     (void)summary;
     if (paths == 0) {
         char path[LB_PATH_MAX];
+        unsigned long n;
         if (lb_path_resolve(ctx, ".", path, sizeof(path)) != 0) return 1;
+        n = du_walk(path);
         if (all) du_files(ctx, path, ".", human);
-        else du_print(ctx, du_walk(path), ".", human);
+        else du_print(ctx, n, ".", human);
+        if (grand) du_print(ctx, n, "total", human);
         return 0;
     }
     for (i = 1; i < argc; i++) {
         char path[LB_PATH_MAX];
+        unsigned long n;
         if (argv[i][0] == '-' && argv[i][1]) continue;
         if (lb_path_resolve(ctx, argv[i], path, sizeof(path)) != 0) {
             rc = 1;
             continue;
         }
+        n = du_walk(path);
+        total += n;
         if (all) du_files(ctx, path, argv[i], human);
-        else du_print(ctx, du_walk(path), argv[i], human);
+        else du_print(ctx, n, argv[i], human);
     }
+    if (grand) du_print(ctx, total, "total", human);
     return rc;
 }
 
@@ -672,26 +687,37 @@ int lb_applet_route(lb_ctx_t *ctx, int argc, char **argv) {
 int lb_applet_wget(lb_ctx_t *ctx, int argc, char **argv) {
     const char *url = NULL;
     const char *outname = NULL;
+    const char *header = NULL;
     char *body = NULL;
     size_t len = 0;
-    int i;
+    int i, cont = 0, timeout_ms = 0, quiet = 0;
     char path[LB_PATH_MAX];
     int fd;
     const char *base;
+    long long offset = 0;
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-O") == 0 && i + 1 < argc) outname = argv[++i];
-        else if (strcmp(argv[i], "-q") == 0) continue;
+        else if (strcmp(argv[i], "-q") == 0) quiet = 1;
+        else if (strcmp(argv[i], "-c") == 0) cont = 1;
+        else if (strcmp(argv[i], "-T") == 0 && i + 1 < argc) timeout_ms = atoi(argv[++i]) * 1000;
+        else if (strcmp(argv[i], "--header") == 0 && i + 1 < argc) header = argv[++i];
+        else if (strncmp(argv[i], "--header=", 9) == 0) header = argv[i] + 9;
         else url = argv[i];
     }
+    (void)quiet;
     if (!url) {
         lb_puts_fd(ctx->fd_err, "wget: missing url\n");
         return 1;
     }
-    if (lb_http_get(url, &body, &len) != 0) return fail_cmd(ctx, "wget");
     if (!outname) {
         base = strrchr(url, '/');
         outname = (base && base[1]) ? base + 1 : "index.html";
     }
+    if (cont && strcmp(outname, "-") != 0 && lb_path_resolve(ctx, outname, path, sizeof(path)) == 0) {
+        lb_stat_t st;
+        if (lb_stat(path, &st) == 0) offset = st.size;
+    }
+    if (lb_http_get_opt(url, &body, &len, header, timeout_ms, offset) != 0) return fail_cmd(ctx, "wget");
     if (strcmp(outname, "-") == 0) {
         lb_write_all(ctx->fd_out, body, len);
         free(body);
@@ -701,7 +727,7 @@ int lb_applet_wget(lb_ctx_t *ctx, int argc, char **argv) {
         free(body);
         return 1;
     }
-    fd = lb_open(path, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0666);
+    fd = lb_open(path, LB_O_WRONLY | LB_O_CREAT | (cont && offset > 0 ? LB_O_APPEND : LB_O_TRUNC), 0666);
     if (fd < 0) {
         free(body);
         return fail_cmd(ctx, "wget");
@@ -716,16 +742,26 @@ int lb_applet_nc(lb_ctx_t *ctx, int argc, char **argv) {
     int listen_mode = 0;
     const char *host = NULL;
     int port = 0;
-    int i;
+    int i, udp = 0, local_port = 0, timeout_ms = 0, probe = 0;
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-l") == 0) listen_mode = 1;
+        else if (strcmp(argv[i], "-u") == 0) udp = 1;
+        else if (strcmp(argv[i], "-z") == 0) probe = 1;
+        else if (strcmp(argv[i], "-p") == 0 && i + 1 < argc) local_port = atoi(argv[++i]);
+        else if (strcmp(argv[i], "-w") == 0 && i + 1 < argc) timeout_ms = atoi(argv[++i]) * 1000;
         else if (!host && !listen_mode) host = argv[i];
         else port = atoi(argv[i]);
     }
     if (listen_mode && !port && host) port = atoi(host);
+    if (listen_mode && local_port > 0 && !port) port = local_port;
     if (!port) {
         lb_puts_fd(ctx->fd_err, "nc: missing port\n");
         return 1;
+    }
+    if (udp || local_port || timeout_ms || probe) {
+        if (lb_nc_relay(host, port, listen_mode, udp, local_port, timeout_ms, probe, ctx->fd_in, ctx->fd_out) != 0)
+            return fail_cmd(ctx, "nc");
+        return 0;
     }
     if (lb_tcp_relay(host, port, listen_mode, ctx->fd_in, ctx->fd_out) != 0) return fail_cmd(ctx, "nc");
     return 0;

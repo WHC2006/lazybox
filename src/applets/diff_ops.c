@@ -86,6 +86,35 @@ static int lines_read(int fd, lines_t *l) {
 }
 
 /* Edit script: 0 = keep, 1 = delete from A, 2 = insert from B. */
+static int diff_icase, diff_nows, diff_blank;
+
+static int line_blank(const char *s) {
+    while (*s == ' ' || *s == '\t' || *s == '\r') s++;
+    return *s == 0;
+}
+
+static int line_eq(const char *a, const char *b) {
+    if (diff_blank && line_blank(a) && line_blank(b)) return 1;
+    if (!diff_icase && !diff_nows) return strcmp(a, b) == 0;
+    while (*a || *b) {
+        unsigned char ca, cb;
+        if (diff_nows) {
+            while (*a == ' ' || *a == '\t') a++;
+            while (*b == ' ' || *b == '\t') b++;
+        }
+        ca = (unsigned char)*a;
+        cb = (unsigned char)*b;
+        if (diff_icase) {
+            if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+            if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        }
+        if (ca != cb) return 0;
+        if (*a) a++;
+        if (*b) b++;
+    }
+    return 1;
+}
+
 static int *diff_script(const char **a, int n, const char **b, int m, int *len) {
     int *ops = NULL;
     int nops = 0;
@@ -95,7 +124,7 @@ static int *diff_script(const char **a, int n, const char **b, int m, int *len) 
         if (!dp) goto fallback;
         for (i = n - 1; i >= 0; i--) {
             for (j = m - 1; j >= 0; j--) {
-                if (strcmp(a[i], b[j]) == 0) dp[(size_t)i * (m + 1) + j] = dp[(size_t)(i + 1) * (m + 1) + j + 1] + 1;
+                if (line_eq(a[i], b[j])) dp[(size_t)i * (m + 1) + j] = dp[(size_t)(i + 1) * (m + 1) + j + 1] + 1;
                 else {
                     int x = dp[(size_t)(i + 1) * (m + 1) + j];
                     int y = dp[(size_t)i * (m + 1) + j + 1];
@@ -110,7 +139,7 @@ static int *diff_script(const char **a, int n, const char **b, int m, int *len) 
         }
         i = j = 0;
         while (i < n && j < m) {
-            if (strcmp(a[i], b[j]) == 0) {
+            if (line_eq(a[i], b[j])) {
                 ops[nops++] = 0;
                 i++;
                 j++;
@@ -308,7 +337,8 @@ static int print_unified(lb_ctx_t *ctx, const char *name_a, const char *name_b, 
 }
 
 int lb_applet_diff(lb_ctx_t *ctx, int argc, char **argv) {
-    int unified = 0, brief = 0, recursive = 0, optind = 1;
+    int unified = 0, brief = 0, recursive = 0, optind = 1, missing_empty = 0;
+    diff_icase = diff_nows = diff_blank = 0;
     lines_t la, lb_;
     int fa, fb;
     char pa[LB_PATH_MAX], pb[LB_PATH_MAX];
@@ -326,6 +356,10 @@ int lb_applet_diff(lb_ctx_t *ctx, int argc, char **argv) {
             if (*o == 'u') unified = 1;
             else if (*o == 'q') brief = 1;
             else if (*o == 'r') recursive = 1;
+            else if (*o == 'i') diff_icase = 1;
+            else if (*o == 'w') diff_nows = 1;
+            else if (*o == 'B') diff_blank = 1;
+            else if (*o == 'N') missing_empty = 1;
             else {
                 lb_puts_fd(ctx->fd_err, "diff: usage: diff [-u] [-q] FILE1 FILE2\n");
                 return 2;
@@ -397,21 +431,25 @@ int lb_applet_diff(lb_ctx_t *ctx, int argc, char **argv) {
         }
     }
     fa = lb_open(pa, LB_O_RDONLY, 0);
-    if (fa < 0) {
+    if (fa < 0 && missing_empty) {
+        fa = -2;
+    } else if (fa < 0) {
         char line[LB_PATH_MAX + 64];
         snprintf(line, sizeof(line), "diff: %s: %s\n", argv[optind], lb_last_error());
         lb_puts_fd(ctx->fd_err, line);
         return 2;
     }
     fb = lb_open(pb, LB_O_RDONLY, 0);
-    if (fb < 0) {
+    if (fb < 0 && missing_empty) {
+        fb = -2;
+    } else if (fb < 0) {
         char line[LB_PATH_MAX + 64];
         snprintf(line, sizeof(line), "diff: %s: %s\n", argv[optind + 1], lb_last_error());
         lb_puts_fd(ctx->fd_err, line);
         lb_close(fa);
         return 2;
     }
-    if (lines_read(fa, &la) != 0 || lines_read(fb, &lb_) != 0) {
+    if ((fa >= 0 && lines_read(fa, &la) != 0) || (fb >= 0 && lines_read(fb, &lb_) != 0)) {
         lb_puts_fd(ctx->fd_err, "diff: read error\n");
         lb_close(fa);
         lb_close(fb);
@@ -419,8 +457,8 @@ int lb_applet_diff(lb_ctx_t *ctx, int argc, char **argv) {
         lines_free(&lb_);
         return 2;
     }
-    lb_close(fa);
-    lb_close(fb);
+    if (fa >= 0) lb_close(fa);
+    if (fb >= 0) lb_close(fb);
     ops = diff_script((const char **)la.v, la.n, (const char **)lb_.v, lb_.n, &nops);
     if (!ops) {
         lines_free(&la);

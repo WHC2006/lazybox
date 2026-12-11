@@ -100,6 +100,9 @@ int lb_applet_dd(lb_ctx_t *ctx, int argc, char **argv) {
 }
 
 static int df_human;
+static int df_inodes;
+static int df_type;
+static int df_posix;
 
 static void size_human(unsigned long kb, char *out, size_t n) {
     if (kb >= 1024UL * 1024UL) snprintf(out, n, "%.1fG", (double)kb / (1024.0 * 1024.0));
@@ -108,16 +111,33 @@ static void size_human(unsigned long kb, char *out, size_t n) {
 }
 
 static int df_one(lb_ctx_t *ctx, const char *shown, const char *path) {
-    unsigned long total = 0, avail = 0;
-    char line[LB_PATH_MAX + 80];
+    unsigned long total = 0, avail = 0, inodes = 0, ifree = 0;
+    char line[LB_PATH_MAX + 160];
     char a[32], b[32];
-    if (lb_fs_usage(path, &total, &avail) != 0) return fail_cmd(ctx, "df");
+    char fstype[64];
+    fstype[0] = 0;
+    if (lb_fs_info(path, &total, &avail, &inodes, &ifree, fstype, sizeof(fstype)) != 0) return fail_cmd(ctx, "df");
+    if (df_inodes) {
+        snprintf(line, sizeof(line), "%s %lu %lu %lu\n", shown, inodes, inodes > ifree ? inodes - ifree : 0, ifree);
+        return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
+    }
+    if (df_posix) {
+        unsigned long used = total > avail ? total - avail : 0;
+        int pct = total ? (int)((used * 100UL) / total) : 0;
+        if (df_type)
+            snprintf(line, sizeof(line), "%s %s %lu %lu %lu %d%% %s\n", shown, fstype, total, used, avail, pct, shown);
+        else
+            snprintf(line, sizeof(line), "%s %lu %lu %lu %d%% %s\n", shown, total, used, avail, pct, shown);
+        return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
+    }
     if (df_human) {
         size_human(total, a, sizeof(a));
         size_human(avail, b, sizeof(b));
-        snprintf(line, sizeof(line), "%s %s %s\n", shown, a, b);
+        if (df_type) snprintf(line, sizeof(line), "%s %s %s %s\n", shown, fstype, a, b);
+        else snprintf(line, sizeof(line), "%s %s %s\n", shown, a, b);
     } else {
-        snprintf(line, sizeof(line), "%s %lu %lu\n", shown, total, avail);
+        if (df_type) snprintf(line, sizeof(line), "%s %s %lu %lu\n", shown, fstype, total, avail);
+        else snprintf(line, sizeof(line), "%s %lu %lu\n", shown, total, avail);
     }
     return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
 }
@@ -125,9 +145,18 @@ static int df_one(lb_ctx_t *ctx, const char *shown, const char *path) {
 int lb_applet_df(lb_ctx_t *ctx, int argc, char **argv) {
     int i, rc = 0, start = 1;
     df_human = 0;
-    if (argc > 1 && strcmp(argv[1], "-h") == 0) {
-        df_human = 1;
-        start = 2;
+    df_inodes = 0;
+    df_type = 0;
+    df_posix = 0;
+    while (start < argc && argv[start][0] == '-' && argv[start][1]) {
+        const char *o;
+        for (o = argv[start] + 1; *o; o++) {
+            if (*o == 'h') df_human = 1;
+            else if (*o == 'i') df_inodes = 1;
+            else if (*o == 'T') df_type = 1;
+            else if (*o == 'P') df_posix = 1;
+        }
+        start++;
     }
     if (start >= argc) {
         char path[LB_PATH_MAX];
@@ -148,9 +177,19 @@ int lb_applet_df(lb_ctx_t *ctx, int argc, char **argv) {
 int lb_applet_stat(lb_ctx_t *ctx, int argc, char **argv) {
     int i, rc = 0, start = 1;
     const char *fmt = NULL;
+    int terse = 0;
+    if (argc >= 2 && strcmp(argv[1], "-t") == 0) {
+        terse = 1;
+        start = 2;
+    }
     if (argc >= 3 && strcmp(argv[1], "-c") == 0) {
         fmt = argv[2];
         start = 3;
+    }
+    if (argc >= 4 && strcmp(argv[1], "-t") == 0 && strcmp(argv[2], "-c") == 0) {
+        terse = 1;
+        fmt = argv[3];
+        start = 4;
     }
     if (start >= argc) {
         lb_puts_fd(ctx->fd_err, "stat: missing operand\n");
@@ -182,6 +221,22 @@ int lb_applet_stat(lb_ctx_t *ctx, int argc, char **argv) {
                     } else if (p[1] == 'g') {
                         snprintf(line, sizeof(line), "%d", st.gid);
                         lb_puts_fd(ctx->fd_out, line);
+                    } else if (p[1] == 'F') {
+                        const char *kind = st.is_lnk ? "symbolic link" : st.is_dir ? "directory" : "regular file";
+                        lb_puts_fd(ctx->fd_out, kind);
+                    } else if (p[1] == 'i') {
+                        snprintf(line, sizeof(line), "%lld", (long long)st.ino);
+                        lb_puts_fd(ctx->fd_out, line);
+                    } else if (p[1] == 'h') {
+                        snprintf(line, sizeof(line), "%d", st.nlink);
+                        lb_puts_fd(ctx->fd_out, line);
+                    } else if (p[1] == 'x' || p[1] == 'y' || p[1] == 'z') {
+                        long long at = 0, mt = st.mtime, ct = 0;
+                        lb_file_times(path, &at, &mt, &ct);
+                        if (p[1] == 'x') snprintf(line, sizeof(line), "%lld", at);
+                        else if (p[1] == 'y') snprintf(line, sizeof(line), "%lld", mt);
+                        else snprintf(line, sizeof(line), "%lld", ct);
+                        lb_puts_fd(ctx->fd_out, line);
                     }
                     p += 2;
                     continue;
@@ -192,8 +247,14 @@ int lb_applet_stat(lb_ctx_t *ctx, int argc, char **argv) {
             lb_puts_fd(ctx->fd_out, "\n");
             continue;
         }
-        snprintf(line, sizeof(line), "File: %s\nSize: %lld\nMode: %o\nUid: %d\nGid: %d\n",
-                 argv[i], (long long)st.size, st.mode & 07777, st.uid, st.gid);
+        if (terse) {
+            snprintf(line, sizeof(line), "%s %lld %o %d %d %lld %d\n",
+                     argv[i], (long long)st.size, st.mode & 07777, st.uid, st.gid,
+                     (long long)st.ino, st.nlink);
+        } else {
+            snprintf(line, sizeof(line), "File: %s\nSize: %lld\nMode: %o\nUid: %d\nGid: %d\n",
+                     argv[i], (long long)st.size, st.mode & 07777, st.uid, st.gid);
+        }
         lb_puts_fd(ctx->fd_out, line);
     }
     return rc;
@@ -202,23 +263,41 @@ int lb_applet_stat(lb_ctx_t *ctx, int argc, char **argv) {
 int lb_applet_readlink(lb_ctx_t *ctx, int argc, char **argv) {
     char path[LB_PATH_MAX];
     char target[LB_PATH_MAX];
-    const char *name;
-    int canon = 0;
-    if (argc < 2) return 1;
-    name = argv[1];
-    if (strcmp(argv[1], "-f") == 0) {
-        if (argc < 3) return 1;
-        canon = 1;
-        name = argv[2];
+    const char *name = NULL;
+    int canon = 0, nonewline = 0, must_exist = 0, missing_ok = 0;
+    int i;
+    for (i = 1; i < argc; i++) {
+        if (argv[i][0] != '-' || !argv[i][1]) {
+            name = argv[i];
+            break;
+        }
+        if (strchr(argv[i], 'f')) canon = 1;
+        if (strchr(argv[i], 'n')) nonewline = 1;
+        if (strchr(argv[i], 'e')) {
+            must_exist = 1;
+            canon = 1;
+        }
+        if (strchr(argv[i], 'm')) {
+            missing_ok = 1;
+            canon = 1;
+        }
     }
+    if (!name) return 1;
     if (lb_path_resolve(ctx, name, path, sizeof(path)) != 0) return 1;
+    if (must_exist) {
+        lb_stat_t st;
+        if (lb_stat(path, &st) != 0) return 1;
+    }
     if (canon) {
-        if (lb_realpath(path, target, sizeof(target)) != 0) return fail_cmd(ctx, "readlink");
+        if (lb_realpath(path, target, sizeof(target)) != 0) {
+            if (!missing_ok) return fail_cmd(ctx, "readlink");
+            snprintf(target, sizeof(target), "%s", path);
+        }
     } else if (lb_readlink(path, target, sizeof(target)) != 0) {
         return fail_cmd(ctx, "readlink");
     }
     lb_puts_fd(ctx->fd_out, target);
-    lb_puts_fd(ctx->fd_out, "\n");
+    if (!nonewline) lb_puts_fd(ctx->fd_out, "\n");
     return 0;
 }
 
@@ -285,7 +364,7 @@ int lb_applet_id(lb_ctx_t *ctx, int argc, char **argv) {
     int uid = 0, euid = 0, gid = 0, egid = 0;
     char user[128];
     char line[256];
-    int want_u = 0, want_g = 0, want_n = 0, i;
+    int want_u = 0, want_g = 0, want_n = 0, want_G = 0, want_r = 0, i;
     if (lb_identity(&uid, &euid, &gid, &egid, user, sizeof(user)) != 0) return fail_cmd(ctx, "id");
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -294,16 +373,35 @@ int lb_applet_id(lb_ctx_t *ctx, int argc, char **argv) {
             if (*a == 'u') want_u = 1;
             else if (*a == 'g') want_g = 1;
             else if (*a == 'n') want_n = 1;
+            else if (*a == 'G') want_G = 1;
+            else if (*a == 'r') want_r = 1;
         }
     }
     if (want_u) {
         if (want_n) snprintf(line, sizeof(line), "%s\n", user);
-        else snprintf(line, sizeof(line), "%d\n", uid);
+        else snprintf(line, sizeof(line), "%d\n", want_r ? uid : euid);
         return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
     }
+    if (want_G) {
+        char groups[512];
+        if (want_n) {
+            if (lb_groups(groups, sizeof(groups)) != 0) return fail_cmd(ctx, "id");
+        } else if (lb_group_ids(groups, sizeof(groups)) != 0) {
+            return fail_cmd(ctx, "id");
+        }
+        lb_puts_fd(ctx->fd_out, groups);
+        if (!strchr(groups, '\n')) lb_puts_fd(ctx->fd_out, "\n");
+        return 0;
+    }
     if (want_g) {
-        if (want_n) snprintf(line, sizeof(line), "%d\n", gid);
-        else snprintf(line, sizeof(line), "%d\n", gid);
+        int shown = want_r ? gid : egid;
+        if (want_n) {
+            char gname[128];
+            lb_group_name(shown, gname, sizeof(gname));
+            snprintf(line, sizeof(line), "%s\n", gname);
+        } else {
+            snprintf(line, sizeof(line), "%d\n", shown);
+        }
         return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
     }
     snprintf(line, sizeof(line), "uid=%d gid=%d euid=%d egid=%d %s\n", uid, gid, euid, egid, user);

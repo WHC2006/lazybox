@@ -51,37 +51,105 @@ static int copy_fd(lb_ctx_t *ctx, int in) {
     }
 }
 
-static int cat_number;
+static int cat_number, cat_show_ends, cat_show_tabs, cat_show_nonprint, cat_squeeze;
+static int cat_prev_blank;
+
+static int cat_emit(lb_ctx_t *ctx, unsigned char c, int at_eol) {
+    char tmp[8];
+    if (cat_show_tabs && c == '\t') return lb_puts_fd(ctx->fd_out, "^I");
+    if (c == '\n') {
+        if (cat_show_ends && lb_puts_fd(ctx->fd_out, "$") != 0) return 1;
+        return lb_write_all(ctx->fd_out, "\n", 1);
+    }
+    if (cat_show_nonprint && c != '\t') {
+        if (c < 32) {
+            tmp[0] = '^';
+            tmp[1] = (char)(c + 64);
+            tmp[2] = 0;
+            return lb_puts_fd(ctx->fd_out, tmp);
+        }
+        if (c == 127) return lb_puts_fd(ctx->fd_out, "^?");
+        if (c > 127) {
+            snprintf(tmp, sizeof(tmp), "M-");
+            if (lb_puts_fd(ctx->fd_out, tmp) != 0) return 1;
+            c = (unsigned char)(c - 128);
+            if (c < 32) {
+                tmp[0] = '^';
+                tmp[1] = (char)(c + 64);
+                tmp[2] = 0;
+                return lb_puts_fd(ctx->fd_out, tmp);
+            }
+        }
+    }
+    (void)at_eol;
+    return lb_write_all(ctx->fd_out, &c, 1) == 0 ? 0 : 1;
+}
 
 static int cat_copy(lb_ctx_t *ctx, int in) {
     char buf[4096];
     int at_line = 1;
     int line = 1;
-    if (!cat_number) return copy_fd(ctx, in);
+    int blank_run = 0;
+    if (!cat_number && !cat_show_ends && !cat_show_tabs && !cat_show_nonprint && !cat_squeeze)
+        return copy_fd(ctx, in);
     for (;;) {
         int r = lb_read(in, buf, sizeof(buf));
         int i;
         if (r < 0) return 1;
         if (r == 0) return 0;
         for (i = 0; i < r; i++) {
-            if (at_line) {
+            unsigned char c = (unsigned char)buf[i];
+            if (cat_squeeze && c == '\n' && at_line) {
+                blank_run++;
+                if (blank_run > 1) continue;
+            } else if (c != '\n') {
+                blank_run = 0;
+            } else {
+                blank_run = 0;
+            }
+            if (cat_number && at_line) {
                 char prefix[32];
                 snprintf(prefix, sizeof(prefix), "%6d\t", line++);
                 if (lb_puts_fd(ctx->fd_out, prefix) != 0) return 1;
-                at_line = 0;
             }
-            if (lb_write_all(ctx->fd_out, buf + i, 1) != 0) return 1;
-            if (buf[i] == '\n') at_line = 1;
+            if (cat_emit(ctx, c, c == '\n') != 0) return 1;
+            at_line = c == '\n';
         }
     }
 }
 
 int lb_applet_cat(lb_ctx_t *ctx, int argc, char **argv) {
     int i, rc = 0, start = 1;
-    cat_number = 0;
-    if (argc > 1 && strcmp(argv[1], "-n") == 0) {
-        cat_number = 1;
-        start = 2;
+    cat_number = cat_show_ends = cat_show_tabs = cat_show_nonprint = cat_squeeze = 0;
+    cat_prev_blank = 0;
+    while (start < argc && argv[start][0] == '-' && argv[start][1]) {
+        const char *o;
+        if (strcmp(argv[start], "--") == 0) {
+            start++;
+            break;
+        }
+        for (o = argv[start] + 1; *o; o++) {
+            if (*o == 'n') cat_number = 1;
+            else if (*o == 'E') cat_show_ends = 1;
+            else if (*o == 'T') cat_show_tabs = 1;
+            else if (*o == 'v') cat_show_nonprint = 1;
+            else if (*o == 's') cat_squeeze = 1;
+            else if (*o == 'A') {
+                cat_show_ends = 1;
+                cat_show_tabs = 1;
+                cat_show_nonprint = 1;
+            } else if (*o == 'e') {
+                cat_show_ends = 1;
+                cat_show_nonprint = 1;
+            } else if (*o == 't') {
+                cat_show_tabs = 1;
+                cat_show_nonprint = 1;
+            } else {
+                lb_puts_fd(ctx->fd_err, "cat: invalid option\n");
+                return 1;
+            }
+        }
+        start++;
     }
     if (start >= argc) return cat_copy(ctx, ctx->fd_in);
     for (i = start; i < argc; i++) {
@@ -149,7 +217,106 @@ typedef struct {
     int silent;
     int max_count;
     int printed;
+    int before;
+    int after;
+    int byte_off;
+    int as_text;
+    int nul;
 } grep_opt_t;
+
+static int grep_hit(grep_opt_t *g, const char *line);
+
+static int grep_context_stream(lb_ctx_t *ctx, int fd, grep_opt_t *g, int inv, int number,
+                               const char *label, int show_name, int *matched) {
+    char *data = NULL;
+    size_t n = 0, cap = 0;
+    char buf[4096];
+    char **lines = NULL;
+    size_t *offs = NULL;
+    int nl = 0, capl = 0, i, last_printed = -1;
+    char sep = g->nul ? '\0' : '\n';
+    for (;;) {
+        int r = lb_read(fd, buf, sizeof(buf));
+        if (r < 0) {
+            free(data);
+            return 2;
+        }
+        if (r == 0) break;
+        if (n + (size_t)r + 1 > cap) {
+            cap = cap ? cap * 2 : 4096;
+            while (cap < n + (size_t)r + 1) cap *= 2;
+            data = realloc(data, cap);
+        }
+        memcpy(data + n, buf, (size_t)r);
+        n += (size_t)r;
+    }
+    if (data) data[n] = 0;
+    {
+        size_t start = 0, p;
+        for (p = 0; p <= n; p++) {
+            if (p == n || (data && data[p] == sep)) {
+                if (p == n && start == n) break;
+                if (nl == capl) {
+                    int nc = capl ? capl * 2 : 16;
+                    lines = realloc(lines, (size_t)nc * sizeof(char *));
+                    offs = realloc(offs, (size_t)nc * sizeof(size_t));
+                    capl = nc;
+                }
+                lines[nl] = malloc(p - start + 1);
+                memcpy(lines[nl], data ? data + start : "", p - start);
+                lines[nl][p - start] = 0;
+                if (!g->nul && p > start && lines[nl][p - start - 1] == '\r') lines[nl][p - start - 1] = 0;
+                offs[nl] = start;
+                nl++;
+                start = p + 1;
+                if (p == n) break;
+            }
+        }
+    }
+    g->hits = 0;
+    for (i = 0; i < nl; i++) {
+        int hit = grep_hit(g, lines[i]);
+        int from, to, j;
+        if (inv) hit = !hit;
+        if (!hit) continue;
+        *matched = 1;
+        g->hits++;
+        from = i - g->before;
+        if (from < 0) from = 0;
+        to = i + g->after;
+        if (to >= nl) to = nl - 1;
+        if (last_printed >= 0 && from > last_printed + 1) lb_puts_fd(ctx->fd_out, "--\n");
+        if (from <= last_printed) from = last_printed + 1;
+        for (j = from; j <= to; j++) {
+            int is_match = j == i;
+            if (g->quiet || g->count_only || g->list_only) continue;
+            if (show_name) {
+                lb_puts_fd(ctx->fd_out, label);
+                lb_puts_fd(ctx->fd_out, is_match ? ":" : "-");
+            }
+            if (g->byte_off) {
+                char prefix[32];
+                snprintf(prefix, sizeof(prefix), "%zu%c", offs[j], is_match ? ':' : '-');
+                lb_puts_fd(ctx->fd_out, prefix);
+            }
+            if (number) {
+                char prefix[32];
+                snprintf(prefix, sizeof(prefix), "%d%c", j + 1, is_match ? ':' : '-');
+                lb_puts_fd(ctx->fd_out, prefix);
+            }
+            lb_puts_fd(ctx->fd_out, lines[j]);
+            lb_puts_fd(ctx->fd_out, g->nul ? "" : "\n");
+            if (g->nul) lb_write_all(ctx->fd_out, "\0", 1);
+            last_printed = j;
+        }
+    }
+    for (i = 0; i < nl; i++) free(lines[i]);
+    free(lines);
+    free(offs);
+    free(data);
+    (void)number;
+    return 0;
+}
 
 static int grep_word_char(char c) {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
@@ -327,7 +494,10 @@ static int grep_one_file(lb_ctx_t *ctx, grep_opt_t *go, int inv, int number, con
         return 2;
     }
     before = *matched;
-    src = grep_stream(ctx, fd, go, inv, number, shown, show_name, matched);
+    if (go->before || go->after || go->byte_off || go->nul)
+        src = grep_context_stream(ctx, fd, go, inv, number, shown, show_name, matched);
+    else
+        src = grep_stream(ctx, fd, go, inv, number, shown, show_name, matched);
     lb_close(fd);
     if (src) return src;
     if (go->count_only && !go->quiet) {
@@ -386,7 +556,7 @@ int lb_applet_grep(lb_ctx_t *ctx, int argc, char **argv) {
     grep_opt_t go;
     if (argc > 0 && argv[0] && strcmp(argv[0], "egrep") == 0) extended = 1;
     if (argc > 0 && argv[0] && strcmp(argv[0], "fgrep") == 0) fixed = 1;
-    lb_getopt_init(&g, argc, argv, "invrEcFclqowxHhe:sm:");
+    lb_getopt_init(&g, argc, argv, "invrEcFclqowxHhe:sm:A:B:C:baz");
     memset(&go, 0, sizeof(go));
     while ((opt = lb_getopt_next(&g)) != -1) {
         if (opt == 'i') icase = 1;
@@ -406,6 +576,12 @@ int lb_applet_grep(lb_ctx_t *ctx, int argc, char **argv) {
         else if (opt == 'e') pat = g.optarg;
         else if (opt == 's') go.silent = 1;
         else if (opt == 'm') go.max_count = atoi(g.optarg);
+        else if (opt == 'A') go.after = atoi(g.optarg);
+        else if (opt == 'B') go.before = atoi(g.optarg);
+        else if (opt == 'C') go.before = go.after = atoi(g.optarg);
+        else if (opt == 'b') go.byte_off = 1;
+        else if (opt == 'a') go.as_text = 1;
+        else if (opt == 'z') go.nul = 1;
         else {
             lb_puts_fd(ctx->fd_err, "grep: invalid option\n");
             return 2;
@@ -433,7 +609,10 @@ int lb_applet_grep(lb_ctx_t *ctx, int argc, char **argv) {
     }
     files = argc - g.optind;
     if (files <= 0 && !recursive) {
-        rc = grep_stream(ctx, ctx->fd_in, &go, inv, number, "", 0, &matched);
+        if (go.before || go.after || go.byte_off || go.nul)
+            rc = grep_context_stream(ctx, ctx->fd_in, &go, inv, number, "", 0, &matched);
+        else
+            rc = grep_stream(ctx, ctx->fd_in, &go, inv, number, "", 0, &matched);
         if (!fixed) regfree(&re);
         if (rc) return rc;
         if (go.count_only && !go.quiet) {
@@ -548,11 +727,24 @@ static int shorthand_n(const char *a) {
 }
 
 static int head_bytes = -1;
+static int head_quiet, head_verbose, tail_follow;
+
+static void head_header(lb_ctx_t *ctx, const char *name, int files, int index) {
+    char line[LB_PATH_MAX + 8];
+    if (head_quiet) return;
+    if (!head_verbose && files <= 1) return;
+    if (index) lb_puts_fd(ctx->fd_out, "\n");
+    snprintf(line, sizeof(line), "==> %s <==\n", name);
+    lb_puts_fd(ctx->fd_out, line);
+}
 
 static int parse_n(lb_getopt_t *g, int argc, char **argv, const char *opts, int *n, int *optind_out) {
     int opt;
     *n = 10;
     head_bytes = -1;
+    head_quiet = 0;
+    head_verbose = 0;
+    tail_follow = 0;
     if (argc > 1) {
         int sh = shorthand_n(argv[1]);
         if (sh >= 0) {
@@ -571,6 +763,12 @@ static int parse_n(lb_getopt_t *g, int argc, char **argv, const char *opts, int 
         } else if (opt == 'c') {
             head_bytes = atoi(g->optarg);
             if (head_bytes < 0) head_bytes = 0;
+        } else if (opt == 'q') {
+            head_quiet = 1;
+        } else if (opt == 'v') {
+            head_verbose = 1;
+        } else if (opt == 'f') {
+            tail_follow = 1;
         } else {
             return -1;
         }
@@ -681,9 +879,44 @@ int lb_applet_head(lb_ctx_t *ctx, int argc, char **argv) {
     lb_getopt_t g;
     int n, optind;
     head_state_t st;
-    if (parse_n(&g, argc, argv, "n:c:", &n, &optind) != 0) {
+    if (parse_n(&g, argc, argv, "n:c:qv", &n, &optind) != 0) {
         lb_puts_fd(ctx->fd_err, "head: invalid option\n");
         return 1;
+    }
+    if (optind < argc) {
+        int fi, files = argc - optind, rc = 0;
+        for (fi = optind; fi < argc; fi++) {
+            char path[LB_PATH_MAX];
+            int fd;
+            head_state_t one;
+            head_header(ctx, argv[fi], files, fi != optind);
+            if (lb_path_resolve(ctx, argv[fi], path, sizeof(path)) != 0) {
+                rc = 1;
+                continue;
+            }
+            fd = lb_open(path, LB_O_RDONLY, 0);
+            if (fd < 0) {
+                rc = 1;
+                continue;
+            }
+            if (head_bytes >= 0) {
+                char buf[4096];
+                int left = head_bytes;
+                while (left > 0) {
+                    int want = left > (int)sizeof(buf) ? (int)sizeof(buf) : left;
+                    int r = lb_read(fd, buf, (size_t)want);
+                    if (r <= 0) break;
+                    lb_write_all(ctx->fd_out, buf, (size_t)r);
+                    left -= r;
+                }
+            } else {
+                one.limit = n;
+                one.stop = 0;
+                read_lines(fd, head_line, ctx, &one);
+            }
+            lb_close(fd);
+        }
+        return rc;
     }
     if (head_bytes >= 0) return copy_bytes(ctx, argc, argv, optind, head_bytes, 0);
     st.limit = n;
@@ -745,9 +978,58 @@ int lb_applet_tail(lb_ctx_t *ctx, int argc, char **argv) {
     lb_getopt_t g;
     int n, optind, rc;
     tail_state_t st;
-    if (parse_n(&g, argc, argv, "n:c:", &n, &optind) != 0) {
+    if (parse_n(&g, argc, argv, "n:c:qvf", &n, &optind) != 0) {
         lb_puts_fd(ctx->fd_err, "tail: invalid option\n");
         return 1;
+    }
+    if (optind < argc) {
+        int fi, files = argc - optind, rc = 0;
+        for (fi = optind; fi < argc; fi++) {
+            char path[LB_PATH_MAX];
+            int fd;
+            tail_state_t one;
+            head_header(ctx, argv[fi], files, fi != optind);
+            if (lb_path_resolve(ctx, argv[fi], path, sizeof(path)) != 0) {
+                rc = 1;
+                continue;
+            }
+            fd = lb_open(path, LB_O_RDONLY, 0);
+            if (fd < 0) {
+                rc = 1;
+                continue;
+            }
+            memset(&one, 0, sizeof(one));
+            one.limit = n;
+            if (head_bytes >= 0) {
+                /* byte mode still uses the shared collector below via lines */
+            }
+            tail_run(ctx, fd, &one);
+            free(one.lines);
+            if (tail_follow) {
+                char buf[4096];
+                for (;;) {
+                    int r = lb_read(fd, buf, sizeof(buf));
+                    if (r <= 0) break;
+                    lb_write_all(ctx->fd_out, buf, (size_t)r);
+                }
+            }
+            lb_close(fd);
+        }
+        return rc;
+    }
+    if (tail_follow) {
+        tail_state_t one;
+        char buf[4096];
+        memset(&one, 0, sizeof(one));
+        one.limit = n;
+        tail_run(ctx, ctx->fd_in, &one);
+        free(one.lines);
+        for (;;) {
+            int r = lb_read(ctx->fd_in, buf, sizeof(buf));
+            if (r <= 0) break;
+            lb_write_all(ctx->fd_out, buf, (size_t)r);
+        }
+        return 0;
     }
     if (head_bytes >= 0) return copy_bytes(ctx, argc, argv, optind, head_bytes, 1);
     memset(&st, 0, sizeof(st));
@@ -759,7 +1041,8 @@ int lb_applet_tail(lb_ctx_t *ctx, int argc, char **argv) {
 
 typedef struct {
     int lines, words, bytes;
-    int show_l, show_w, show_c;
+    int show_l, show_w, show_c, show_L;
+    int max_len, cur_len, t_max;
     const char *name;
     long t_lines, t_words, t_bytes;
     int files;
@@ -770,6 +1053,7 @@ static int wc_count_fd(lb_ctx_t *ctx, int fd, void *ud) {
     char buf[4096];
     int in_word = 0;
     st->lines = st->words = st->bytes = 0;
+    st->max_len = st->cur_len = 0;
     for (;;) {
         int r = lb_read(fd, buf, sizeof(buf));
         int i;
@@ -778,7 +1062,13 @@ static int wc_count_fd(lb_ctx_t *ctx, int fd, void *ud) {
         st->bytes += r;
         for (i = 0; i < r; i++) {
             unsigned char c = (unsigned char)buf[i];
-            if (c == '\n') st->lines++;
+            if (c == '\n') {
+                st->lines++;
+                if (st->cur_len > st->max_len) st->max_len = st->cur_len;
+                st->cur_len = 0;
+            } else {
+                st->cur_len++;
+            }
             if (c == ' ' || c == '\t' || c == '\n' || c == '\r') in_word = 0;
             else if (!in_word) {
                 in_word = 1;
@@ -786,6 +1076,8 @@ static int wc_count_fd(lb_ctx_t *ctx, int fd, void *ud) {
             }
         }
     }
+    if (st->cur_len > st->max_len) st->max_len = st->cur_len;
+    if (st->max_len > st->t_max) st->t_max = st->max_len;
     st->t_lines += st->lines;
     st->t_words += st->words;
     st->t_bytes += st->bytes;
@@ -796,6 +1088,7 @@ static int wc_count_fd(lb_ctx_t *ctx, int fd, void *ud) {
         if (st->show_l) n += snprintf(out + n, sizeof(out) - (size_t)n, "%s%d", n ? " " : "", st->lines);
         if (st->show_w) n += snprintf(out + n, sizeof(out) - (size_t)n, "%s%d", n ? " " : "", st->words);
         if (st->show_c) n += snprintf(out + n, sizeof(out) - (size_t)n, "%s%d", n ? " " : "", st->bytes);
+        if (st->show_L) n += snprintf(out + n, sizeof(out) - (size_t)n, "%s%d", n ? " " : "", st->max_len);
         (void)ctx;
         lb_puts_fd(ctx->fd_out, out);
         if (st->name) {
@@ -812,17 +1105,18 @@ int lb_applet_wc(lb_ctx_t *ctx, int argc, char **argv) {
     int opt, i, rc = 0;
     wc_state_t st;
     memset(&st, 0, sizeof(st));
-    lb_getopt_init(&g, argc, argv, "lwcm");
+    lb_getopt_init(&g, argc, argv, "lwcmL");
     while ((opt = lb_getopt_next(&g)) != -1) {
         if (opt == 'l') st.show_l = 1;
         else if (opt == 'w') st.show_w = 1;
         else if (opt == 'c' || opt == 'm') st.show_c = 1;
+        else if (opt == 'L') st.show_L = 1;
         else {
             lb_puts_fd(ctx->fd_err, "wc: invalid option\n");
             return 1;
         }
     }
-    if (!st.show_l && !st.show_w && !st.show_c) st.show_l = st.show_w = st.show_c = 1;
+    if (!st.show_l && !st.show_w && !st.show_c && !st.show_L) st.show_l = st.show_w = st.show_c = 1;
     if (g.optind >= argc) {
         st.name = NULL;
         return wc_count_fd(ctx, ctx->fd_in, &st);
@@ -850,12 +1144,25 @@ int lb_applet_wc(lb_ctx_t *ctx, int argc, char **argv) {
 
 typedef struct {
     int quiet;
-    int addr; /* 0 means no address */
+    int addr; /* 0 means no address, -1 means last line, -2 means regex */
+    int addr2;
+    int has_addr2;
+    regex_t are;
+    int has_are;
+    regex_t are2;
+    int has_are2;
     char cmd;
     regex_t re;
     int has_re;
     char *repl;
     int global;
+    int nth;
+    int print_sub;
+    int changed;
+    char *text;
+    char yfrom[256];
+    char yto[256];
+    int in_range;
     int bad;
 } sed_state_t;
 
@@ -864,11 +1171,15 @@ static int sed_replace(const char *line, sed_state_t *st, char **out) {
     size_t len = 0;
     const char *p = line;
     int any = 0;
+    int seen = 0;
+    int want = st->nth > 0 ? st->nth : 1;
+    st->changed = 0;
     if (!result) return -1;
     result[0] = 0;
     while (*p) {
         regmatch_t m;
         size_t i;
+        int do_rep;
         if (regexec(&st->re, p, 1, &m, p == line ? 0 : REG_NOTBOL) != 0) break;
         if (m.rm_so < 0) break;
         {
@@ -882,6 +1193,31 @@ static int sed_replace(const char *line, sed_state_t *st, char **out) {
             memcpy(result + len, p, add);
             len += add;
         }
+        seen++;
+        do_rep = st->global ? (st->nth <= 1 || seen >= st->nth) : (seen == want);
+        if (!do_rep) {
+            size_t ml = (size_t)(m.rm_eo - m.rm_so);
+            char *nr = realloc(result, len + ml + 1);
+            if (!nr) {
+                free(result);
+                return -1;
+            }
+            result = nr;
+            memcpy(result + len, p + m.rm_so, ml);
+            len += ml;
+            if (m.rm_eo == m.rm_so) {
+                if (p[m.rm_eo] == 0) {
+                    p += m.rm_eo;
+                    break;
+                }
+                result[len++] = p[m.rm_eo];
+                p += m.rm_eo + 1;
+            } else {
+                p += m.rm_eo;
+            }
+            continue;
+        }
+        st->changed = 1;
         for (i = 0; st->repl[i]; i++) {
             if (st->repl[i] == '&') {
                 size_t ml = (size_t)(m.rm_eo - m.rm_so);
@@ -908,7 +1244,8 @@ static int sed_replace(const char *line, sed_state_t *st, char **out) {
         } else {
             p += m.rm_eo;
         }
-        if (!st->global) break;
+        if (!st->global && st->nth <= 1) break;
+        if (!st->global && seen >= want) break;
     }
     {
         size_t rest = strlen(p);
@@ -951,68 +1288,220 @@ static int sed_line(lb_ctx_t *ctx, const char *line, int lineno, void *ud) {
 
 static int sed_extended;
 
-static int parse_sed(const char *script, sed_state_t *st) {
+static int sed_parse_addr(const char **pp, sed_state_t *st, int second) {
+    const char *p = *pp;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '$') {
+        if (second) st->addr2 = -1;
+        else st->addr = -1;
+        *pp = p + 1;
+        return 0;
+    }
+    if (*p >= '0' && *p <= '9') {
+        int v = atoi(p);
+        while (*p >= '0' && *p <= '9') p++;
+        if (second) st->addr2 = v;
+        else st->addr = v;
+        *pp = p;
+        return 0;
+    }
+    if (*p == '/') {
+        char pat[256];
+        size_t n = 0;
+        regex_t *dst;
+        p++;
+        while (*p && *p != '/' && n + 1 < sizeof(pat)) pat[n++] = *p++;
+        if (*p != '/') return -1;
+        p++;
+        pat[n] = 0;
+        dst = second ? &st->are2 : &st->are;
+        if (regcomp(dst, pat, sed_extended ? REG_EXTENDED : 0) != 0) return -1;
+        if (second) {
+            st->has_are2 = 1;
+            st->addr2 = -2;
+        } else {
+            st->has_are = 1;
+            st->addr = -2;
+        }
+        *pp = p;
+        return 0;
+    }
+    return 1;
+}
+
+static const char *parse_sed(const char *script, sed_state_t *st) {
     const char *p = script;
     memset(st, 0, sizeof(*st));
-    if (*p >= '0' && *p <= '9') {
-        st->addr = atoi(p);
-        while (*p >= '0' && *p <= '9') p++;
+    while (*p == ' ' || *p == '\t') p++;
+    if (sed_parse_addr(&p, st, 0) < 0) return NULL;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == ',') {
+        p++;
+        st->has_addr2 = 1;
+        if (sed_parse_addr(&p, st, 1) != 0) return NULL;
     }
+    while (*p == ' ' || *p == '\t') p++;
     st->cmd = *p;
-    if (st->cmd == 'd' || st->cmd == 'p') return p[1] == 0 ? 0 : -1;
-    if (st->cmd != 's' || p[1] == 0) return -1;
+    if (!st->cmd) return NULL;
+    p++;
+    if (st->cmd == 'd' || st->cmd == 'p' || st->cmd == 'q' || st->cmd == '=') {
+        while (*p == ' ' || *p == '\t') p++;
+        return p;
+    }
+    if (st->cmd == 'a' || st->cmd == 'i' || st->cmd == 'c') {
+        if (*p == '\\') p++;
+        while (*p == ' ' || *p == '\t') p++;
+        st->text = malloc(strlen(p) + 1);
+        if (!st->text) return NULL;
+        strcpy(st->text, p);
+        return p + strlen(p);
+    }
+    if (st->cmd == 'y') {
+        char delim;
+        size_t nf = 0, nt = 0;
+        if (!*p) return NULL;
+        delim = *p++;
+        while (*p && *p != delim && nf + 1 < sizeof(st->yfrom)) st->yfrom[nf++] = *p++;
+        if (*p != delim) return NULL;
+        p++;
+        while (*p && *p != delim && nt + 1 < sizeof(st->yto)) st->yto[nt++] = *p++;
+        if (*p != delim) return NULL;
+        p++;
+        st->yfrom[nf] = 0;
+        st->yto[nt] = 0;
+        return p;
+    }
+    if (st->cmd != 's' || !*p) return NULL;
     {
-        char delim = p[1];
-        const char *a = p + 2;
+        char delim = *p;
+        const char *a = p + 1;
         const char *b = strchr(a, delim);
         const char *c;
         char *pat;
         size_t plen, rlen;
-        if (!b) return -1;
+        if (!b) return NULL;
         c = strchr(b + 1, delim);
-        if (!c) return -1;
+        if (!c) return NULL;
         plen = (size_t)(b - a);
         rlen = (size_t)(c - (b + 1));
         pat = malloc(plen + 1);
         st->repl = malloc(rlen + 1);
         if (!pat || !st->repl) {
             free(pat);
-            return -1;
+            return NULL;
         }
         memcpy(pat, a, plen);
         pat[plen] = 0;
         memcpy(st->repl, b + 1, rlen);
         st->repl[rlen] = 0;
-        if (strchr(c + 1, 'g')) st->global = 1;
+        p = c + 1;
+        while (*p && *p != ';' && *p != '\n') {
+            if (*p == 'g') st->global = 1;
+            else if (*p == 'p') st->print_sub = 1;
+            else if (*p >= '0' && *p <= '9') {
+                st->nth = atoi(p);
+                while (p[1] >= '0' && p[1] <= '9') p++;
+            }
+            p++;
+        }
         if (regcomp(&st->re, pat, sed_extended ? REG_EXTENDED : 0) != 0) {
             free(pat);
-            return -1;
+            return NULL;
         }
         st->has_re = 1;
         free(pat);
+        return p;
     }
-    return 0;
 }
 
 typedef struct {
-    sed_state_t cmds[16];
+    sed_state_t cmds[32];
     int n;
     int quiet;
+    int quit;
+    char **lines;
+    int nlines;
+    int caplines;
 } sed_prog_t;
 
-static int sed_prog_line(lb_ctx_t *ctx, const char *line, int lineno, void *ud) {
-    sed_prog_t *prog = ud;
+static int sed_addr_hit(sed_state_t *st, const char *line, int lineno, int last, int second) {
+    int addr = second ? st->addr2 : st->addr;
+    int has = second ? st->has_are2 : st->has_are;
+    regex_t *re = second ? &st->are2 : &st->are;
+    if (addr == 0 && !second) return 1;
+    if (addr == -1) return last;
+    if (addr == -2 && has) return regexec(re, line, 0, NULL, 0) == 0;
+    return addr == lineno;
+}
+
+static int sed_selected(sed_state_t *st, const char *line, int lineno, int last) {
+    if (!st->has_addr2) {
+        if (st->addr == 0) return 1;
+        return sed_addr_hit(st, line, lineno, last, 0);
+    }
+    if (!st->in_range) {
+        if (!sed_addr_hit(st, line, lineno, last, 0)) return 0;
+        st->in_range = 1;
+    }
+    if (sed_addr_hit(st, line, lineno, last, 1)) st->in_range = 0;
+    return 1;
+}
+
+static int sed_apply(lb_ctx_t *ctx, sed_prog_t *prog, const char *line, int lineno, int last) {
     char *owned = NULL;
-    const char *cur = line;
+    char *cur = NULL;
     int i;
     int deleted = 0;
+    int replaced = 0;
+    cur = malloc(strlen(line) + 1);
+    if (!cur) return 1;
+    strcpy(cur, line);
+    owned = cur;
     for (i = 0; i < prog->n; i++) {
         sed_state_t *st = &prog->cmds[i];
-        int selected = st->addr == 0 || st->addr == lineno;
+        int selected;
+        if (prog->quit) break;
+        selected = sed_selected(st, cur, lineno, last);
         if (!selected) continue;
         if (st->cmd == 'd') {
             deleted = 1;
             break;
+        }
+        if (st->cmd == 'q') {
+            if (!prog->quiet && !deleted) {
+                lb_puts_fd(ctx->fd_out, cur);
+                lb_puts_fd(ctx->fd_out, "\n");
+            }
+            prog->quit = 1;
+            free(owned);
+            return 0;
+        }
+        if (st->cmd == '=') {
+            char num[32];
+            snprintf(num, sizeof(num), "%d\n", lineno);
+            lb_puts_fd(ctx->fd_out, num);
+        }
+        if (st->cmd == 'i') {
+            lb_puts_fd(ctx->fd_out, st->text ? st->text : "");
+            lb_puts_fd(ctx->fd_out, "\n");
+        }
+        if (st->cmd == 'c') {
+            lb_puts_fd(ctx->fd_out, st->text ? st->text : "");
+            lb_puts_fd(ctx->fd_out, "\n");
+            deleted = 1;
+            replaced = 1;
+            break;
+        }
+        if (st->cmd == 'y') {
+            size_t k, j;
+            for (k = 0; cur[k]; k++) {
+                for (j = 0; st->yfrom[j]; j++) {
+                    if (cur[k] == st->yfrom[j]) {
+                        if (st->yto[j]) cur[k] = st->yto[j];
+                        break;
+                    }
+                }
+            }
         }
         if (st->cmd == 's') {
             char *work = NULL;
@@ -1023,25 +1512,77 @@ static int sed_prog_line(lb_ctx_t *ctx, const char *line, int lineno, void *ud) 
             free(owned);
             owned = work;
             cur = owned;
+            if (st->print_sub && st->changed) {
+                lb_puts_fd(ctx->fd_out, cur);
+                lb_puts_fd(ctx->fd_out, "\n");
+            }
         }
         if (st->cmd == 'p') {
             lb_puts_fd(ctx->fd_out, cur);
             lb_puts_fd(ctx->fd_out, "\n");
+        }
+        if (st->cmd == 'a') {
+            if (!prog->quiet) {
+                lb_puts_fd(ctx->fd_out, cur);
+                lb_puts_fd(ctx->fd_out, "\n");
+            }
+            lb_puts_fd(ctx->fd_out, st->text ? st->text : "");
+            lb_puts_fd(ctx->fd_out, "\n");
+            deleted = 1;
+            replaced = 1;
         }
     }
     if (!prog->quiet && !deleted) {
         lb_puts_fd(ctx->fd_out, cur);
         lb_puts_fd(ctx->fd_out, "\n");
     }
+    (void)replaced;
     free(owned);
     (void)sed_line;
     return 0;
 }
 
+static int sed_prog_line(lb_ctx_t *ctx, const char *line, int lineno, void *ud) {
+    sed_prog_t *prog = ud;
+    char *copy;
+    (void)ctx;
+    (void)lineno;
+    if (prog->nlines == prog->caplines) {
+        int nc = prog->caplines ? prog->caplines * 2 : 32;
+        char **nl = realloc(prog->lines, (size_t)nc * sizeof(char *));
+        if (!nl) return 1;
+        prog->lines = nl;
+        prog->caplines = nc;
+    }
+    copy = malloc(strlen(line) + 1);
+    if (!copy) return 1;
+    strcpy(copy, line);
+    prog->lines[prog->nlines++] = copy;
+    return 0;
+}
+
+static int sed_flush(lb_ctx_t *ctx, sed_prog_t *prog) {
+    int i, rc = 0;
+    for (i = 0; i < prog->nlines && !prog->quit; i++) {
+        if (sed_apply(ctx, prog, prog->lines[i], i + 1, i + 1 == prog->nlines) != 0) rc = 1;
+    }
+    for (i = 0; i < prog->nlines; i++) free(prog->lines[i]);
+    prog->nlines = 0;
+    return rc;
+}
+
 static int sed_add(sed_prog_t *prog, const char *script) {
-    if (prog->n >= 16) return -1;
-    if (parse_sed(script, &prog->cmds[prog->n]) != 0) return -1;
-    prog->n++;
+    const char *p = script;
+    while (p && *p) {
+        const char *next;
+        while (*p == ';' || *p == '\n' || *p == ' ') p++;
+        if (!*p) break;
+        if (prog->n >= 32) return -1;
+        next = parse_sed(p, &prog->cmds[prog->n]);
+        if (!next) return -1;
+        prog->n++;
+        p = next;
+    }
     return 0;
 }
 
@@ -1146,6 +1687,7 @@ int lb_applet_sed(lb_ctx_t *ctx, int argc, char **argv) {
     }
     if (!inplace) {
         rc = foreach_input(ctx, argc, argv, g.optind, sed_prog_line, &prog, NULL);
+        if (sed_flush(ctx, &prog) != 0) rc = 1;
     } else {
         for (i = g.optind; i < argc; i++) {
             char path[LB_PATH_MAX];
@@ -1170,6 +1712,7 @@ int lb_applet_sed(lb_ctx_t *ctx, int argc, char **argv) {
             }
             ctx->fd_out = out;
             if (read_lines(fd, sed_prog_line, ctx, &prog) != 0) rc = 1;
+            if (sed_flush(ctx, &prog) != 0) rc = 1;
             ctx->fd_out = saved;
             lb_close(fd);
             lb_close(out);
@@ -1180,8 +1723,12 @@ int lb_applet_sed(lb_ctx_t *ctx, int argc, char **argv) {
     }
     for (i = 0; i < prog.n; i++) {
         if (prog.cmds[i].has_re) regfree(&prog.cmds[i].re);
+        if (prog.cmds[i].has_are) regfree(&prog.cmds[i].are);
+        if (prog.cmds[i].has_are2) regfree(&prog.cmds[i].are2);
         free(prog.cmds[i].repl);
+        free(prog.cmds[i].text);
     }
+    free(prog.lines);
     return rc;
 }
 
@@ -1398,6 +1945,70 @@ static int sort_reverse;
 static int sort_numeric;
 static int sort_key;
 static char sort_sep;
+static int sort_fold, sort_blank, sort_dict, sort_month, sort_version;
+
+static int sort_month_value(const char *s) {
+    static const char *m[] = {"jan", "feb", "mar", "apr", "may", "jun",
+                              "jul", "aug", "sep", "oct", "nov", "dec"};
+    char a = s[0], b = s[1], c = s[2];
+    int i;
+    if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+    if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+    if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    for (i = 0; i < 12; i++)
+        if (m[i][0] == a && m[i][1] == b && m[i][2] == c) return i + 1;
+    return 0;
+}
+
+static int sort_cmp_text(const char *sa, const char *sb) {
+    if (sort_blank) {
+        while (*sa == ' ' || *sa == '\t') sa++;
+        while (*sb == ' ' || *sb == '\t') sb++;
+    }
+    if (sort_month) {
+        while (*sa == ' ' || *sa == '\t') sa++;
+        while (*sb == ' ' || *sb == '\t') sb++;
+        return sort_month_value(sa) - sort_month_value(sb);
+    }
+    if (sort_version) {
+        while (*sa || *sb) {
+            if (*sa >= '0' && *sa <= '9' && *sb >= '0' && *sb <= '9') {
+                long va = 0, vb = 0;
+                while (*sa == '0') sa++;
+                while (*sb == '0') sb++;
+                while (*sa >= '0' && *sa <= '9') va = va * 10 + (*sa++ - '0');
+                while (*sb >= '0' && *sb <= '9') vb = vb * 10 + (*sb++ - '0');
+                if (va != vb) return va < vb ? -1 : 1;
+                continue;
+            }
+            if (*sa != *sb) return (unsigned char)*sa < (unsigned char)*sb ? -1 : 1;
+            if (*sa) sa++;
+            if (*sb) sb++;
+        }
+        return 0;
+    }
+    while (*sa || *sb) {
+        unsigned char ca = (unsigned char)*sa, cb = (unsigned char)*sb;
+        if (sort_dict) {
+            while (*sa && !((*sa >= 'a' && *sa <= 'z') || (*sa >= 'A' && *sa <= 'Z') ||
+                            (*sa >= '0' && *sa <= '9') || *sa == ' ' || *sa == '\t'))
+                sa++;
+            while (*sb && !((*sb >= 'a' && *sb <= 'z') || (*sb >= 'A' && *sb <= 'Z') ||
+                            (*sb >= '0' && *sb <= '9') || *sb == ' ' || *sb == '\t'))
+                sb++;
+            ca = (unsigned char)*sa;
+            cb = (unsigned char)*sb;
+        }
+        if (sort_fold) {
+            if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+            if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        }
+        if (ca != cb) return ca < cb ? -1 : 1;
+        if (*sa) sa++;
+        if (*sb) sb++;
+    }
+    return 0;
+}
 
 static const char *sort_field(const char *s) {
     int k;
@@ -1428,27 +2039,37 @@ static int cmp_line(const void *a, const void *b) {
         else if (da > db) c = 1;
         else c = strcmp(sa, sb);
     } else {
-        c = strcmp(sa, sb);
+        c = sort_cmp_text(sa, sb);
     }
     return sort_reverse ? -c : c;
 }
 
 int lb_applet_sort(lb_ctx_t *ctx, int argc, char **argv) {
     lb_getopt_t g;
-    int opt, i, unique = 0;
+    int opt, i, unique = 0, check = 0, stable = 0;
+    const char *outfile = NULL;
     lines_t ls;
     memset(&ls, 0, sizeof(ls));
     sort_reverse = 0;
     sort_numeric = 0;
     sort_key = 0;
     sort_sep = 0;
-    lb_getopt_init(&g, argc, argv, "rnuk:t:");
+    sort_fold = sort_blank = sort_dict = sort_month = sort_version = 0;
+    lb_getopt_init(&g, argc, argv, "rnuk:t:fbdMVcso:");
     while ((opt = lb_getopt_next(&g)) != -1) {
         if (opt == 'r') sort_reverse = 1;
         else if (opt == 'n') sort_numeric = 1;
         else if (opt == 'u') unique = 1;
         else if (opt == 'k') sort_key = atoi(g.optarg);
         else if (opt == 't') sort_sep = g.optarg[0];
+        else if (opt == 'f') sort_fold = 1;
+        else if (opt == 'b') sort_blank = 1;
+        else if (opt == 'd') sort_dict = 1;
+        else if (opt == 'M') sort_month = 1;
+        else if (opt == 'V') sort_version = 1;
+        else if (opt == 'c') check = 1;
+        else if (opt == 's') stable = 1;
+        else if (opt == 'o') outfile = g.optarg;
         else {
             lb_puts_fd(ctx->fd_err, "sort: invalid option\n");
             return 1;
@@ -1458,15 +2079,46 @@ int lb_applet_sort(lb_ctx_t *ctx, int argc, char **argv) {
         lb_puts_fd(ctx->fd_err, "sort: read failed\n");
         return 1;
     }
-    if (ls.n) qsort(ls.lines, (size_t)ls.n, sizeof(char *), cmp_line);
+    if (check) {
+        int bad = 0;
+        for (i = 1; i < ls.n; i++) {
+            if (cmp_line(&ls.lines[i - 1], &ls.lines[i]) > 0) bad = 1;
+        }
+        for (i = 0; i < ls.n; i++) free(ls.lines[i]);
+        free(ls.lines);
+        return bad ? 1 : 0;
+    }
+    if (stable && ls.n) {
+        int a, b;
+        for (a = 1; a < ls.n; a++) {
+            char *key = ls.lines[a];
+            b = a - 1;
+            while (b >= 0 && cmp_line(&ls.lines[b], &key) > 0) {
+                ls.lines[b + 1] = ls.lines[b];
+                b--;
+            }
+            ls.lines[b + 1] = key;
+        }
+    } else if (ls.n) {
+        qsort(ls.lines, (size_t)ls.n, sizeof(char *), cmp_line);
+    }
     {
         const char *prev = NULL;
+        int outfd = ctx->fd_out;
+        int opened = -1;
+        if (outfile) {
+            char path[LB_PATH_MAX];
+            if (lb_path_resolve(ctx, outfile, path, sizeof(path)) == 0)
+                opened = lb_open(path, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0666);
+            if (opened >= 0) outfd = opened;
+        }
         for (i = 0; i < ls.n; i++) {
             if (unique && prev && strcmp(ls.lines[i], prev) == 0) continue;
-            lb_puts_fd(ctx->fd_out, ls.lines[i]);
-            lb_puts_fd(ctx->fd_out, "\n");
+            lb_puts_fd(outfd, ls.lines[i]);
+            lb_puts_fd(outfd, "\n");
             prev = ls.lines[i];
         }
+        if (opened >= 0) lb_close(opened);
     }
     for (i = 0; i < ls.n; i++) free(ls.lines[i]);
     free(ls.lines);
@@ -1476,13 +2128,18 @@ int lb_applet_sort(lb_ctx_t *ctx, int argc, char **argv) {
 int lb_applet_uniq(lb_ctx_t *ctx, int argc, char **argv) {
     lb_getopt_t g;
     int opt, count = 0, onlydup = 0, onlyuniq = 0, i;
+    int icase = 0, skip_fields = 0, skip_chars = 0, width = -1;
     lines_t ls;
     memset(&ls, 0, sizeof(ls));
-    lb_getopt_init(&g, argc, argv, "cdu");
+    lb_getopt_init(&g, argc, argv, "cduif:s:w:");
     while ((opt = lb_getopt_next(&g)) != -1) {
         if (opt == 'c') count = 1;
         else if (opt == 'd') onlydup = 1;
         else if (opt == 'u') onlyuniq = 1;
+        else if (opt == 'i') icase = 1;
+        else if (opt == 'f') skip_fields = atoi(g.optarg);
+        else if (opt == 's') skip_chars = atoi(g.optarg);
+        else if (opt == 'w') width = atoi(g.optarg);
         else {
             lb_puts_fd(ctx->fd_err, "uniq: invalid option\n");
             return 1;
@@ -1503,7 +2160,32 @@ int lb_applet_uniq(lb_ctx_t *ctx, int argc, char **argv) {
     while (i < ls.n) {
         int j = i + 1;
         char prefix[32];
-        while (j < ls.n && strcmp(ls.lines[j], ls.lines[i]) == 0) j++;
+        while (j < ls.n) {
+            const char *a = ls.lines[i], *b = ls.lines[j];
+            int f, k, same = 1;
+            for (f = 0; f < skip_fields; f++) {
+                while (*a == ' ' || *a == '\t') a++;
+                while (*a && *a != ' ' && *a != '\t') a++;
+                while (*b == ' ' || *b == '\t') b++;
+                while (*b && *b != ' ' && *b != '\t') b++;
+            }
+            for (k = 0; k < skip_chars && *a; k++) a++;
+            for (k = 0; k < skip_chars && *b; k++) b++;
+            for (k = 0; width < 0 || k < width; k++) {
+                char ca = a[k], cb = b[k];
+                if (icase) {
+                    if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+                    if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+                }
+                if (ca != cb) {
+                    same = 0;
+                    break;
+                }
+                if (!ca) break;
+            }
+            if (!same) break;
+            j++;
+        }
         if (onlyuniq && j - i != 1) {
             i = j;
             continue;
@@ -1577,11 +2259,11 @@ int lb_applet_cut(lb_ctx_t *ctx, int argc, char **argv) {
     cut_state_t st;
     memset(&st, 0, sizeof(st));
     st.delim = '\t';
-    lb_getopt_init(&g, argc, argv, "d:f:c:s");
+    lb_getopt_init(&g, argc, argv, "d:f:c:sb:");
     while ((opt = lb_getopt_next(&g)) != -1) {
         if (opt == 'd') st.delim = g.optarg[0];
         else if (opt == 'f') st.fields = g.optarg;
-        else if (opt == 'c') st.chars = g.optarg;
+        else if (opt == 'c' || opt == 'b') st.chars = g.optarg;
         else if (opt == 's') st.skip = 1;
         else {
             lb_puts_fd(ctx->fd_err, "cut: invalid option\n");
@@ -1617,7 +2299,7 @@ static int expand_set(const char *spec, unsigned char *map) {
 }
 
 int lb_applet_tr(lb_ctx_t *ctx, int argc, char **argv) {
-    int del = 0;
+    int del = 0, squeeze = 0, complement = 0;
     int argi = 1;
     unsigned char set1[512], set2[512];
     int n1, n2 = 0;
@@ -1625,8 +2307,17 @@ int lb_applet_tr(lb_ctx_t *ctx, int argc, char **argv) {
     unsigned char drop[256];
     int i;
     char buf[4096];
-    if (argi < argc && strcmp(argv[argi], "-d") == 0) {
-        del = 1;
+    while (argi < argc && argv[argi][0] == '-' && argv[argi][1]) {
+        const char *o;
+        for (o = argv[argi] + 1; *o; o++) {
+            if (*o == 'd') del = 1;
+            else if (*o == 's') squeeze = 1;
+            else if (*o == 'c' || *o == 'C') complement = 1;
+            else {
+                lb_puts_fd(ctx->fd_err, "tr: invalid option\n");
+                return 1;
+            }
+        }
         argi++;
     }
     if (argi >= argc) {
@@ -1647,23 +2338,53 @@ int lb_applet_tr(lb_ctx_t *ctx, int argc, char **argv) {
     }
     if (del) {
         for (i = 0; i < n1; i++) drop[set1[i]] = 1;
+        if (complement) {
+            for (i = 0; i < 256; i++) drop[i] = (unsigned char)!drop[i];
+        }
     } else {
-        for (i = 0; i < n1; i++) {
-            unsigned char to = n2 ? set2[i < n2 ? i : n2 - 1] : set1[i];
-            table[set1[i]] = to;
+        unsigned char inset[256];
+        memset(inset, 0, sizeof(inset));
+        for (i = 0; i < n1; i++) inset[set1[i]] = 1;
+        for (i = 0; i < 256; i++) {
+            int hit = complement ? !inset[i] : inset[i];
+            if (!hit) continue;
+            if (n2) table[i] = set2[i < n2 ? i : n2 - 1];
+        }
+        if (!complement) {
+            for (i = 0; i < n1; i++) {
+                unsigned char to = n2 ? set2[i < n2 ? i : n2 - 1] : set1[i];
+                table[set1[i]] = to;
+            }
         }
     }
-    for (;;) {
-        int r = lb_read(ctx->fd_in, buf, sizeof(buf));
-        int w = 0;
-        if (r < 0) return 1;
-        if (r == 0) break;
-        for (i = 0; i < r; i++) {
-            unsigned char c = (unsigned char)buf[i];
-            if (drop[c]) continue;
-            buf[w++] = (char)table[c];
+    {
+        int prev = -1;
+        unsigned char squeeze_set[256];
+        memset(squeeze_set, 0, sizeof(squeeze_set));
+        if (squeeze) {
+            int nset = del ? n1 : (n2 ? n2 : n1);
+            unsigned char *src = del ? set1 : (n2 ? set2 : set1);
+            for (i = 0; i < nset; i++) squeeze_set[src[i]] = 1;
+            if (complement && del) {
+                for (i = 0; i < 256; i++) squeeze_set[i] = (unsigned char)!squeeze_set[i];
+            }
         }
-        if (w && lb_write_all(ctx->fd_out, buf, (size_t)w) != 0) return 1;
+        for (;;) {
+            int r = lb_read(ctx->fd_in, buf, sizeof(buf));
+            int w = 0;
+            if (r < 0) return 1;
+            if (r == 0) break;
+            for (i = 0; i < r; i++) {
+                unsigned char c = (unsigned char)buf[i];
+                unsigned char outc;
+                if (drop[c]) continue;
+                outc = table[c];
+                if (squeeze && squeeze_set[outc] && prev == outc) continue;
+                buf[w++] = (char)outc;
+                prev = outc;
+            }
+            if (w && lb_write_all(ctx->fd_out, buf, (size_t)w) != 0) return 1;
+        }
     }
     return 0;
 }

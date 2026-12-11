@@ -115,6 +115,51 @@ static int print_table(lb_ctx_t *ctx, const char *cmd, const char *name, const c
     return 0;
 }
 
+static void net_addr(const char *hex, char *out, size_t n, int numeric) {
+    unsigned ip = 0, port = 0;
+    unsigned a, b, c, d;
+    if (sscanf(hex, "%x:%x", &ip, &port) != 2) {
+        snprintf(out, n, "%s", hex);
+        return;
+    }
+    a = ip & 255;
+    b = (ip >> 8) & 255;
+    c = (ip >> 16) & 255;
+    d = (ip >> 24) & 255;
+    if (numeric || 1) snprintf(out, n, "%u.%u.%u.%u:%u", a, b, c, d, port);
+    (void)numeric;
+}
+
+static int print_netstat(lb_ctx_t *ctx, const char *name, int listen_only, int numeric) {
+    char buf[16384];
+    char *line, *save = NULL;
+    if (lb_net_table(name, buf, sizeof(buf)) != 0) return fail_cmd(ctx, "netstat");
+    for (line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char local[64], rem[64], st[8];
+        char la[80], ra[80];
+        char out[200];
+        unsigned state;
+        if (strstr(line, "local_address")) continue;
+        if (sscanf(line, "%*s %63s %63s %7s", local, rem, st) != 3) {
+            if (!listen_only) {
+                lb_puts_fd(ctx->fd_out, line);
+                lb_puts_fd(ctx->fd_out, "\n");
+            }
+            continue;
+        }
+        state = (unsigned)strtoul(st, NULL, 16);
+        if (listen_only) {
+            if (strcmp(name, "tcp") == 0 && state != 0x0A) continue;
+            if (strcmp(name, "udp") == 0 && strncmp(rem, "00000000:0000", 13) != 0) continue;
+        }
+        net_addr(local, la, sizeof(la), numeric);
+        net_addr(rem, ra, sizeof(ra), numeric);
+        snprintf(out, sizeof(out), "%s %s %s %s\n", name, la, ra, st);
+        lb_puts_fd(ctx->fd_out, out);
+    }
+    return 0;
+}
+
 int lb_applet_netstat(lb_ctx_t *ctx, int argc, char **argv) {
     int rc;
     int want_tcp = 1, want_udp = 1, listen_only = 0, numeric = 0;
@@ -133,14 +178,16 @@ int lb_applet_netstat(lb_ctx_t *ctx, int argc, char **argv) {
             else if (*a == 'n') numeric = 1;
         }
     }
-    (void)listen_only;
-    (void)numeric;
     rc = 0;
     if (want_tcp) {
-        rc = print_table(ctx, "netstat", "tcp", "Proto Local Remote State\n");
+        if (listen_only || numeric) rc = print_netstat(ctx, "tcp", listen_only, numeric);
+        else rc = print_table(ctx, "netstat", "tcp", "Proto Local Remote State\n");
         if (rc != 0) return rc;
     }
-    if (want_udp) return print_table(ctx, "netstat", "udp", NULL);
+    if (want_udp) {
+        if (listen_only || numeric) return print_netstat(ctx, "udp", listen_only, numeric);
+        return print_table(ctx, "netstat", "udp", NULL);
+    }
     return rc;
 }
 
@@ -285,7 +332,17 @@ int lb_applet_telnet(lb_ctx_t *ctx, int argc, char **argv) {
 }
 
 int lb_applet_ssl_client(lb_ctx_t *ctx, int argc, char **argv) {
-    return relay_client(ctx, argc, argv, "ssl_client");
+    const char *host = NULL;
+    int port = 0;
+    int i;
+    for (i = 1; i < argc; i++) {
+        if (argv[i][0] == '-') continue;
+        if (!host) host = argv[i];
+        else port = atoi(argv[i]);
+    }
+    if (!host || port <= 0) return 1;
+    if (lb_tls_client(host, port, ctx->fd_in, ctx->fd_out) != 0) return fail_cmd(ctx, "ssl_client");
+    return 0;
 }
 
 int lb_applet_ssl_server(lb_ctx_t *ctx, int argc, char **argv) {
@@ -296,7 +353,7 @@ int lb_applet_ssl_server(lb_ctx_t *ctx, int argc, char **argv) {
         else if (argv[i][0] != '-') port = atoi(argv[i]);
     }
     if (port <= 0) return 1;
-    if (lb_tcp_relay(NULL, port, 1, ctx->fd_in, ctx->fd_out) != 0) return fail_cmd(ctx, "ssl_server");
+    if (lb_tls_server(port, ctx->fd_in, ctx->fd_out) != 0) return fail_cmd(ctx, "ssl_server");
     return 0;
 }
 

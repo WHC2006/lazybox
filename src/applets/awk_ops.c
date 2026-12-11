@@ -8,8 +8,8 @@
 #include <string.h>
 
 /* A small awk: fields, arithmetic, comparisons, regex match, string
- * functions, if/while/for, print/printf, BEGIN/END rules.  Not included:
- * getline, arrays, user functions, and assignment to $0/$n. */
+ * functions, if/while/for, print/printf, BEGIN/END rules, arrays,
+ * getline, substitutions, user functions, and field assignment. */
 
 /* ------------------------------------------------------------------ values */
 
@@ -94,8 +94,27 @@ typedef struct {
 static var_t *g_vars;
 static int g_nvars, g_capvars;
 
+typedef struct {
+    char *name;
+    v_t v;
+} local_t;
+
+typedef struct frame {
+    local_t *v;
+    int n;
+    int cap;
+    struct frame *prev;
+} frame_t;
+
+static frame_t *g_frame;
+
 static var_t *var_find(const char *name, int create) {
     int i;
+    if (g_frame) {
+        for (i = 0; i < g_frame->n; i++) {
+            if (strcmp(g_frame->v[i].name, name) == 0) return (var_t *)&g_frame->v[i];
+        }
+    }
     for (i = 0; i < g_nvars; i++)
         if (strcmp(g_vars[i].name, name) == 0) return &g_vars[i];
     if (!create) return NULL;
@@ -170,7 +189,8 @@ typedef struct {
 /* keyword codes carried in op for kind == T_NAME */
 static const char *const KEYWORDS[] = {"BEGIN", "END",    "if",   "else", "while", "for",
                                        "print", "printf", "next", "exit", "delete", "in",
-                                       "do",    "break",  "continue", NULL};
+                                       "do",    "break",  "continue", "function", "return",
+                                       "getline", NULL};
 
 static lex_t *g_lex;
 
@@ -353,7 +373,13 @@ enum {
     N_EXIT,
     N_BREAK,
     N_CONT,
-    N_RULE
+    N_RULE,
+    N_INDEX,
+    N_IN,
+    N_FORIN,
+    N_DELETE,
+    N_RETURN,
+    N_GETLINE
 };
 
 typedef struct node node_t;
@@ -372,7 +398,7 @@ struct node {
 /* operator ids */
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_POW, OP_LT, OP_LE, OP_GT, OP_GE,
        OP_EQ, OP_NE, OP_MATCH, OP_NMATCH, OP_AND, OP_OR, OP_NOT, OP_NEG, OP_POS,
-       OP_SET, OP_ADDSET, OP_SUBSET, OP_MULSET, OP_DIVSET, OP_MODSET };
+       OP_SET, OP_ADDSET, OP_SUBSET, OP_MULSET, OP_DIVSET, OP_MODSET, OP_IN };
 
 typedef struct {
     node_t **rules;
@@ -480,8 +506,36 @@ static node_t *p_primary(void) {
         n->a = p_primary();
         return n;
     }
+    if (is_kw("getline")) {
+        node_t *n = n_new(N_GETLINE);
+        next_tok();
+        if (peek()->kind == T_NAME && !peek()->op[0]) {
+            n->str = next_tok()->str;
+        }
+        if (is_op("<")) {
+            next_tok();
+            n->a = p_primary();
+        }
+        return n;
+    }
     if (t->kind == T_NAME && !t->op[0]) {
         char *name = next_tok()->str;
+        if (is_op("[")) {
+            node_t *n = n_new(N_INDEX);
+            n->str = name;
+            next_tok();
+            n->a = p_expr();
+            while (is_op(",")) {
+                node_t *cat = n_new(N_CONCAT);
+                next_tok();
+                cat->a = n->a;
+                cat->b = p_expr();
+                n->a = cat;
+            }
+            if (is_op("]")) next_tok();
+            else perr("missing ]");
+            return n;
+        }
         if (is_op("(")) {
             node_t *n = n_new(N_CALL);
             next_tok();
@@ -588,8 +642,9 @@ static node_t *p_cmp(void) {
         else if (is_op(">=")) op = OP_GE;
         else if (is_op("==")) op = OP_EQ;
         else if (is_op("!=")) op = OP_NE;
-        else if (is_op("~")) op = OP_MATCH;
+        else     if (is_op("~")) op = OP_MATCH;
         else if (is_op("!~")) op = OP_NMATCH;
+        else if (is_kw("in")) op = OP_IN;
         else break;
         next_tok();
         n = n_new(N_BIN);
@@ -706,6 +761,20 @@ static node_t *p_stmt(void) {
         next_tok();
         return n_new(N_CONT);
     }
+    if (is_kw("return")) {
+        node_t *n = n_new(N_RETURN);
+        next_tok();
+        if (!is_op(";") && !is_op("}") && !at_end()) n->a = p_expr();
+        if (is_op(";")) next_tok();
+        return n;
+    }
+    if (is_kw("delete")) {
+        node_t *n = n_new(N_DELETE);
+        next_tok();
+        n->a = p_primary();
+        if (is_op(";")) next_tok();
+        return n;
+    }
     if (is_kw("exit")) {
         node_t *n = n_new(N_EXIT);
         next_tok();
@@ -746,6 +815,17 @@ static node_t *p_stmt(void) {
         next_tok();
         if (!is_op("(")) perr("for needs (");
         else next_tok();
+        if (peek()->kind == T_NAME && !peek()->op[0] && g_lex->i + 1 < g_lex->n &&
+            g_lex->t[g_lex->i + 1].kind == T_NAME && g_lex->t[g_lex->i + 1].op[0] &&
+            strcmp(g_lex->t[g_lex->i + 1].op, "in") == 0) {
+            n->k = N_FORIN;
+            n->str = next_tok()->str;
+            next_tok();
+            if (peek()->kind == T_NAME) n->a = p_primary();
+            if (is_op(")")) next_tok();
+            n->d = p_stmt();
+            return n;
+        }
         n->a = p_stmt(); /* init */
         if (is_op(";")) next_tok();
         n->b = p_expr(); /* condition */
@@ -771,6 +851,26 @@ static prog_t *p_program(void) {
         node_t *r = n_new(N_RULE);
         if (is_op(";")) {
             next_tok();
+            continue;
+        }
+        if (is_kw("function")) {
+            extern void awk_add_func(const char *name, char **params, int nparams, node_t *body);
+            char *fname;
+            char *params[16];
+            int np = 0;
+            node_t *body;
+            next_tok();
+            fname = peek()->kind == T_NAME ? next_tok()->str : NULL;
+            if (is_op("(")) next_tok();
+            while (!is_op(")") && !at_end() && np < 16) {
+                if (peek()->kind == T_NAME) params[np++] = next_tok()->str;
+                if (is_op(",")) next_tok();
+                else break;
+            }
+            if (is_op(")")) next_tok();
+            body = p_block();
+            if (fname) awk_add_func(fname, params, np, body);
+            free(r);
             continue;
         }
         if (is_kw("BEGIN")) {
@@ -1002,9 +1102,224 @@ static char *awk_sprintf(const char *fmt, node_t *call) {
     return out;
 }
 
+typedef struct {
+    char *name;
+    char *key;
+    v_t v;
+} arr_t;
+
+static arr_t *g_arr;
+static int g_narr, g_caparr;
+
+static arr_t *arr_find(const char *name, const char *key, int create) {
+    int i;
+    for (i = 0; i < g_narr; i++) {
+        if (strcmp(g_arr[i].name, name) == 0 && strcmp(g_arr[i].key, key) == 0) return &g_arr[i];
+    }
+    if (!create) return NULL;
+    if (g_narr == g_caparr) {
+        int nc = g_caparr ? g_caparr * 2 : 16;
+        arr_t *na = realloc(g_arr, (size_t)nc * sizeof(arr_t));
+        if (!na) return NULL;
+        g_arr = na;
+        g_caparr = nc;
+    }
+    g_arr[g_narr].name = malloc(strlen(name) + 1);
+    g_arr[g_narr].key = malloc(strlen(key) + 1);
+    if (!g_arr[g_narr].name || !g_arr[g_narr].key) return NULL;
+    strcpy(g_arr[g_narr].name, name);
+    strcpy(g_arr[g_narr].key, key);
+    g_arr[g_narr].v = v_str("");
+    return &g_arr[g_narr++];
+}
+
+static void arr_set(const char *name, const char *key, v_t v) {
+    arr_t *a = arr_find(name, key, 1);
+    if (!a) {
+        v_free(&v);
+        return;
+    }
+    v_free(&a->v);
+    a->v = v;
+}
+
+static void arr_delete(const char *name, const char *key) {
+    int i;
+    for (i = 0; i < g_narr; i++) {
+        if (strcmp(g_arr[i].name, name) == 0 && (!key || strcmp(g_arr[i].key, key) == 0)) {
+            free(g_arr[i].name);
+            free(g_arr[i].key);
+            v_free(&g_arr[i].v);
+            g_arr[i] = g_arr[g_narr - 1];
+            g_narr--;
+            if (!key) i--;
+            else break;
+        }
+    }
+}
+
+typedef struct {
+    char *name;
+    char *params[16];
+    int nparams;
+    node_t *body;
+} ufunc_t;
+
+static ufunc_t g_funcs[32];
+static int g_nfuncs;
+
+void awk_add_func(const char *name, char **params, int nparams, node_t *body) {
+    int i;
+    if (g_nfuncs >= 32 || !name) return;
+    g_funcs[g_nfuncs].name = malloc(strlen(name) + 1);
+    if (!g_funcs[g_nfuncs].name) return;
+    strcpy(g_funcs[g_nfuncs].name, name);
+    g_funcs[g_nfuncs].nparams = nparams;
+    for (i = 0; i < nparams; i++) g_funcs[g_nfuncs].params[i] = params[i];
+    g_funcs[g_nfuncs].body = body;
+    g_nfuncs++;
+}
+
+static ufunc_t *func_find(const char *name) {
+    int i;
+    for (i = 0; i < g_nfuncs; i++)
+        if (strcmp(g_funcs[i].name, name) == 0) return &g_funcs[i];
+    return NULL;
+}
+
+static v_t g_retval;
+static int g_has_ret;
+
+static void rebuild_record(void) {
+    const char *ofs = var_str("OFS", " ");
+    size_t len = 0, i;
+    char *out;
+    for (i = 0; i < (size_t)g_nf; i++) len += strlen(g_fields[i]) + strlen(ofs);
+    out = malloc(len + 1);
+    if (!out) return;
+    out[0] = 0;
+    for (i = 0; i < (size_t)g_nf; i++) {
+        if (i) strcat(out, ofs);
+        strcat(out, g_fields[i]);
+    }
+    free(g_rec);
+    g_rec = out;
+}
+
+static void set_field(long idx, const char *val) {
+    if (idx <= 0) {
+        set_record(val ? val : "");
+        return;
+    }
+    while (g_nf < idx) field_push("", 0);
+    if (idx >= 1 && idx <= g_nf) {
+        free(g_fields[idx - 1]);
+        g_fields[idx - 1] = malloc(strlen(val ? val : "") + 1);
+        if (g_fields[idx - 1]) strcpy(g_fields[idx - 1], val ? val : "");
+    }
+    rebuild_record();
+}
+
+static char *awk_sub(const char *src, const char *pat, const char *repl, int global, int *count) {
+    regex_t re;
+    char *out = malloc(1);
+    size_t len = 0;
+    const char *p = src ? src : "";
+    int n = 0;
+    if (!out) return NULL;
+    out[0] = 0;
+    if (regcomp(&re, pat ? pat : "", REG_EXTENDED) != 0) {
+        free(out);
+        return NULL;
+    }
+    while (*p) {
+        regmatch_t m;
+        char *nr;
+        if (regexec(&re, p, 1, &m, p == src ? 0 : REG_NOTBOL) != 0) break;
+        nr = realloc(out, len + (size_t)m.rm_so + strlen(repl ? repl : "") + strlen(src ? src : "") + 8);
+        if (!nr) break;
+        out = nr;
+        memcpy(out + len, p, (size_t)m.rm_so);
+        len += (size_t)m.rm_so;
+        if (repl) {
+            size_t i;
+            for (i = 0; repl[i]; i++) {
+                if (repl[i] == '&') {
+                    size_t ml = (size_t)(m.rm_eo - m.rm_so);
+                    memcpy(out + len, p + m.rm_so, ml);
+                    len += ml;
+                } else {
+                    out[len++] = repl[i];
+                }
+            }
+        }
+        n++;
+        if (m.rm_eo == m.rm_so) {
+            if (!p[m.rm_eo]) {
+                p += m.rm_eo;
+                break;
+            }
+            out[len++] = p[m.rm_eo];
+            p += m.rm_eo + 1;
+        } else {
+            p += m.rm_eo;
+        }
+        if (!global) break;
+    }
+    {
+        size_t rest = strlen(p);
+        char *nr = realloc(out, len + rest + 1);
+        if (nr) {
+            out = nr;
+            memcpy(out + len, p, rest + 1);
+        }
+    }
+    regfree(&re);
+    if (count) *count = n;
+    return out;
+}
+
+static void *g_reader;
+static int (*g_read_line)(void *, char **);
+static lb_ctx_t *g_ctx;
+
+static v_t call_builtin(node_t *n); /* forward after helpers */
+
+static v_t eval(node_t *n);
+static int exec_node(node_t *n);
+
+static v_t call_user(node_t *n, ufunc_t *fn) {
+    frame_t fr;
+    int i;
+    v_t result;
+    memset(&fr, 0, sizeof(fr));
+    fr.prev = g_frame;
+    fr.cap = fn->nparams;
+    fr.n = fn->nparams;
+    fr.v = calloc((size_t)(fn->nparams ? fn->nparams : 1), sizeof(local_t));
+    if (!fr.v) return v_num(0);
+    for (i = 0; i < fn->nparams; i++) {
+        fr.v[i].name = fn->params[i];
+        if (i < n->nlist) fr.v[i].v = eval(n->list[i]);
+        else fr.v[i].v = v_str("");
+    }
+    g_frame = &fr;
+    g_has_ret = 0;
+    exec_node(fn->body);
+    if (g_has_ret) result = g_retval;
+    else result = v_num(0);
+    g_has_ret = 0;
+    for (i = 0; i < fr.n; i++) v_free(&fr.v[i].v);
+    free(fr.v);
+    g_frame = fr.prev;
+    return result;
+}
+
 static v_t call_builtin(node_t *n) {
     const char *name = n->str;
     int argc = n->nlist;
+    ufunc_t *uf = func_find(name);
+    if (uf) return call_user(n, uf);
     if (strcmp(name, "length") == 0) {
         if (argc == 0) return v_num(g_rec ? (double)strlen(g_rec) : 0);
         {
@@ -1065,15 +1380,127 @@ static v_t call_builtin(node_t *n) {
         char *s = v_to_str(a);
         int count = 0;
         const char *p = s ? s : "";
-        while (*p) {
-            while (*p == ' ' || *p == '\t') p++;
-            if (!*p) break;
-            count++;
-            while (*p && *p != ' ' && *p != '\t') p++;
+        char sep = ' ';
+        const char *arrname = NULL;
+        if (argc >= 3) {
+            v_t sp = eval(n->list[2]);
+            char *ss = v_to_str(sp);
+            if (ss && ss[0]) sep = ss[0];
+            free(ss);
+            v_free(&sp);
+        }
+        if (argc >= 2 && n->list[1] && n->list[1]->k == N_VAR) arrname = n->list[1]->str;
+        if (arrname) arr_delete(arrname, NULL);
+        if (sep == ' ') {
+            while (*p) {
+                char key[16];
+                const char *st;
+                while (*p == ' ' || *p == '\t') p++;
+                if (!*p) break;
+                st = p;
+                while (*p && *p != ' ' && *p != '\t') p++;
+                count++;
+                if (arrname) {
+                    char *piece = malloc((size_t)(p - st) + 1);
+                    snprintf(key, sizeof(key), "%d", count);
+                    if (piece) {
+                        memcpy(piece, st, (size_t)(p - st));
+                        piece[p - st] = 0;
+                        arr_set(arrname, key, v_str(piece));
+                        free(piece);
+                    }
+                }
+            }
+        } else {
+            const char *st = p;
+            for (;;) {
+                char key[16];
+                if (*p == sep || *p == 0) {
+                    char *piece = malloc((size_t)(p - st) + 1);
+                    count++;
+                    snprintf(key, sizeof(key), "%d", count);
+                    if (piece) {
+                        memcpy(piece, st, (size_t)(p - st));
+                        piece[p - st] = 0;
+                        if (arrname) arr_set(arrname, key, v_str(piece));
+                        free(piece);
+                    }
+                    if (!*p) break;
+                    st = p + 1;
+                }
+                if (*p) p++;
+                else break;
+            }
         }
         free(s);
         v_free(&a);
         return v_num(count);
+    }
+    if ((strcmp(name, "sub") == 0 || strcmp(name, "gsub") == 0) && argc >= 2) {
+        v_t pat = eval(n->list[0]);
+        v_t repl = eval(n->list[1]);
+        char *ps = v_to_str(pat);
+        char *rs = v_to_str(repl);
+        char *src;
+        char *out;
+        int count = 0;
+        int field = 0;
+        if (argc >= 3 && n->list[2] && n->list[2]->k == N_VAR) {
+            v_t cur = eval(n->list[2]);
+            src = v_to_str(cur);
+            v_free(&cur);
+        } else if (argc >= 3 && n->list[2] && n->list[2]->k == N_FIELD) {
+            v_t cur = eval(n->list[2]);
+            src = v_to_str(cur);
+            field = 1;
+            v_free(&cur);
+        } else {
+            src = malloc(strlen(g_rec ? g_rec : "") + 1);
+            if (src) strcpy(src, g_rec ? g_rec : "");
+            field = 2;
+        }
+        out = awk_sub(src ? src : "", ps ? ps : "", rs ? rs : "", name[0] == 'g', &count);
+        if (out && count) {
+            if (field == 2) set_record(out);
+            else if (argc >= 3 && n->list[2] && n->list[2]->k == N_VAR) var_set_value(n->list[2]->str, v_str(out));
+            else if (field == 1) {
+                v_t idx = eval(n->list[2]->a);
+                set_field((long)v_to_num(idx), out);
+                v_free(&idx);
+            }
+        }
+        free(src);
+        free(out);
+        free(ps);
+        free(rs);
+        v_free(&pat);
+        v_free(&repl);
+        return v_num(count);
+    }
+    if (strcmp(name, "match") == 0 && argc >= 2) {
+        v_t a = eval(n->list[0]);
+        v_t b = eval(n->list[1]);
+        char *s = v_to_str(a);
+        char *pat = v_to_str(b);
+        regex_t re;
+        int start = 0;
+        if (regcomp(&re, pat ? pat : "", REG_EXTENDED) == 0) {
+            regmatch_t m;
+            if (regexec(&re, s ? s : "", 1, &m, 0) == 0) {
+                start = (int)m.rm_so + 1;
+                var_set_value("RSTART", v_num(start));
+                var_set_value("RLENGTH", v_num((double)(m.rm_eo - m.rm_so)));
+            } else {
+                var_set_value("RSTART", v_num(0));
+                var_set_value("RLENGTH", v_num(-1));
+            }
+            regfree(&re);
+        }
+        free(s);
+        free(pat);
+        v_free(&a);
+        v_free(&b);
+        return v_num(start);
     }
     if (strcmp(name, "sprintf") == 0 && argc >= 1) {
         v_t f = eval(n->list[0]);
@@ -1151,8 +1578,108 @@ static v_t eval(node_t *n) {
         if (i < 0 || i > g_nf) return v_str("");
         return v_str(g_fields[i - 1]);
     }
+    case N_INDEX: {
+        v_t keyv = eval(n->a);
+        char *key = v_to_str(keyv);
+        arr_t *a = arr_find(n->str, key ? key : "", 1);
+        v_t r = a ? v_copy(a->v) : v_str("");
+        free(key);
+        v_free(&keyv);
+        return r;
+    }
+    case N_IN: {
+        v_t keyv = eval(n->a);
+        char *key = v_to_str(keyv);
+        const char *an = n->b && n->b->str ? n->b->str : "";
+        int hit = arr_find(an, key ? key : "", 0) != NULL;
+        free(key);
+        v_free(&keyv);
+        return v_num(hit);
+    }
+    case N_GETLINE: {
+        char *line = NULL;
+        int got = 0;
+        if (n->a) {
+            v_t fv = eval(n->a);
+            char *fn = v_to_str(fv);
+            char path[LB_PATH_MAX];
+            int fd = -1;
+            if (fn && g_ctx) {
+                /* resolved below */
+            }
+            if (fn && lb_path_resolve(g_ctx, fn, path, sizeof(path)) == 0) fd = lb_open(path, LB_O_RDONLY, 0);
+            if (fd >= 0) {
+                size_t cap = 128, ln = 0;
+                line = malloc(cap);
+                got = 0;
+                if (line) {
+                    for (;;) {
+                        char c;
+                        int r = lb_read(fd, &c, 1);
+                        if (r <= 0) break;
+                        got = 1;
+                        if (c == '\n') break;
+                        if (ln + 2 > cap) {
+                            char *nl;
+                            cap *= 2;
+                            nl = realloc(line, cap);
+                            if (!nl) break;
+                            line = nl;
+                        }
+                        line[ln++] = c;
+                    }
+                    line[ln] = 0;
+                    if (!got) {
+                        free(line);
+                        line = NULL;
+                    }
+                }
+                lb_close(fd);
+            }
+            free(fn);
+            v_free(&fv);
+        } else if (g_reader && g_read_line) {
+            got = g_read_line(g_reader, &line);
+        }
+        if (got == 1 && line) {
+            if (n->str) var_set_value(n->str, v_str(line));
+            else set_record(line);
+            free(line);
+            return v_num(1);
+        }
+        free(line);
+        return v_num(got < 0 ? -1 : 0);
+    }
     case N_ASSIGN: {
         v_t rhs = eval(n->b);
+        if (n->a && n->a->k == N_INDEX) {
+            v_t keyv = eval(n->a->a);
+            char *key = v_to_str(keyv);
+            if (n->op != OP_SET) {
+                arr_t *cur = arr_find(n->a->str, key ? key : "", 1);
+                double a = cur ? v_to_num(cur->v) : 0;
+                double b = v_to_num(rhs);
+                double r = n->op == OP_ADDSET ? a + b
+                           : n->op == OP_SUBSET ? a - b
+                           : n->op == OP_MULSET ? a * b
+                           : n->op == OP_DIVSET ? (b != 0 ? a / b : 0)
+                                                : (b != 0 ? fmod(a, b) : 0);
+                v_free(&rhs);
+                rhs = v_num(r);
+            }
+            arr_set(n->a->str, key ? key : "", v_copy(rhs));
+            free(key);
+            v_free(&keyv);
+            return rhs;
+        }
+        if (n->a && n->a->k == N_FIELD) {
+            v_t idx = eval(n->a->a);
+            char *s = v_to_str(rhs);
+            set_field((long)v_to_num(idx), s ? s : "");
+            free(s);
+            v_free(&idx);
+            return rhs;
+        }
         if (n->a && n->a->k == N_VAR) {
             if (n->op != OP_SET) {
                 v_t cur = eval(n->a);
@@ -1277,7 +1804,6 @@ static v_t eval(node_t *n) {
 
 static int g_exit_code;
 static int g_do_exit;
-static lb_ctx_t *g_ctx;
 
 static long g_nr;
 
@@ -1361,7 +1887,7 @@ static int exec_node(node_t *n) {
             if (!t) break;
             r = exec_node(n->b);
             if (r == 3) break;
-            if (r == 2 || r == 1) return r;
+            if (r == 2 || r == 1 || r == 5) return r;
         }
         return 0;
     }
@@ -1380,7 +1906,7 @@ static int exec_node(node_t *n) {
             }
             r = exec_node(n->d);
             if (r == 3) break;
-            if (r == 2 || r == 1) return r;
+            if (r == 2 || r == 1 || r == 5) return r;
             if (n->c) {
                 v_t step = eval(n->c);
                 v_free(&step);
@@ -1401,6 +1927,41 @@ static int exec_node(node_t *n) {
     }
     case N_BREAK: return 3;
     case N_CONT: return 4;
+    case N_RETURN: {
+        v_free(&g_retval);
+        g_retval = n->a ? eval(n->a) : v_num(0);
+        g_has_ret = 1;
+        return 5;
+    }
+    case N_DELETE: {
+        if (n->a && n->a->k == N_INDEX) {
+            v_t keyv = eval(n->a->a);
+            char *key = v_to_str(keyv);
+            arr_delete(n->a->str, key);
+            free(key);
+            v_free(&keyv);
+        } else if (n->a && n->a->k == N_VAR) {
+            arr_delete(n->a->str, NULL);
+        }
+        return 0;
+    }
+    case N_FORIN: {
+        int i;
+        char *keys[256];
+        int nk = 0;
+        const char *an = n->a && n->a->str ? n->a->str : "";
+        for (i = 0; i < g_narr && nk < 256; i++) {
+            if (strcmp(g_arr[i].name, an) == 0) keys[nk++] = g_arr[i].key;
+        }
+        for (i = 0; i < nk; i++) {
+            int r;
+            var_set_value(n->str, v_str(keys[i]));
+            r = exec_node(n->d);
+            if (r == 3) break;
+            if (r == 2 || r == 1 || r == 5) return r;
+        }
+        return 0;
+    }
     default: {
         v_t v = eval(n);
         v_free(&v);
@@ -1616,6 +2177,8 @@ int lb_applet_awk(lb_ctx_t *ctx, int argc, char **argv) {
                 }
             }
             rd.fd = fd;
+            g_reader = &rd;
+            g_read_line = (int (*)(void *, char **))reader_line;
             saw_input = 1;
             for (;;) {
                 int got = reader_line(&rd, &line);

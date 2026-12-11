@@ -597,8 +597,17 @@ int lb_applet_ps(lb_ctx_t *ctx, int argc, char **argv) {
     lb_ps_t *list = NULL;
     int n = 0, i;
     int full = 0, wide = 0;
+    const char *ofmt = NULL;
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
+        if (strcmp(a, "-o") == 0 && i + 1 < argc) {
+            ofmt = argv[++i];
+            continue;
+        }
+        if (strncmp(a, "-o", 2) == 0 && a[2]) {
+            ofmt = a + 2;
+            continue;
+        }
         if (a[0] == '-') a++;
         for (; *a; a++) {
             if (*a == 'f') full = 1;
@@ -607,11 +616,38 @@ int lb_applet_ps(lb_ctx_t *ctx, int argc, char **argv) {
         }
     }
     if (lb_ps_list(&list, &n) != 0) return fail_cmd(ctx, "ps");
-    if (full) lb_puts_fd(ctx->fd_out, "PID PPID COMMAND CMD\n");
+    if (ofmt) {
+        lb_puts_fd(ctx->fd_out, ofmt);
+        lb_puts_fd(ctx->fd_out, "\n");
+    } else if (full) lb_puts_fd(ctx->fd_out, "PID PPID COMMAND CMD\n");
     else lb_puts_fd(ctx->fd_out, "PID PPID COMMAND\n");
     for (i = 0; i < n; i++) {
         char line[256];
         const char *name = list[i].name;
+        if (ofmt) {
+            char out[256];
+            int nout = 0;
+            const char *p = ofmt;
+            out[0] = 0;
+            while (*p && nout < (int)sizeof(out) - 32) {
+                const char *start = p;
+                char key[16];
+                size_t kn = 0;
+                while (*p && *p != ',' && kn + 1 < sizeof(key)) key[kn++] = *p++;
+                key[kn] = 0;
+                if (*p == ',') p++;
+                if (nout) out[nout++] = ' ';
+                if (strcmp(key, "pid") == 0) nout += snprintf(out + nout, sizeof(out) - (size_t)nout, "%d", list[i].pid);
+                else if (strcmp(key, "ppid") == 0) nout += snprintf(out + nout, sizeof(out) - (size_t)nout, "%d", list[i].ppid);
+                else if (strcmp(key, "comm") == 0 || strcmp(key, "args") == 0)
+                    nout += snprintf(out + nout, sizeof(out) - (size_t)nout, "%s", name);
+                else nout += snprintf(out + nout, sizeof(out) - (size_t)nout, "%s", start);
+            }
+            out[nout] = 0;
+            lb_puts_fd(ctx->fd_out, out);
+            lb_puts_fd(ctx->fd_out, "\n");
+            continue;
+        }
         if (!wide && !full && strlen(name) > 40) {
             snprintf(line, sizeof(line), "%d %d %.40s\n", list[i].pid, list[i].ppid, name);
         } else if (full) {
@@ -655,7 +691,21 @@ int lb_applet_kill(lb_ctx_t *ctx, int argc, char **argv) {
         lb_puts_fd(ctx->fd_out, "HUP INT QUIT KILL TERM CONT STOP TSTP\n");
         return 0;
     }
-    if (argv[1][0] == '-') {
+    if (strcmp(argv[1], "-s") == 0 && argc >= 3) {
+        sig = signal_of(argv[2]);
+        if (sig < 0) {
+            lb_puts_fd(ctx->fd_err, "kill: unknown signal\n");
+            return 1;
+        }
+        i = 3;
+    } else if (strncmp(argv[1], "-s", 2) == 0 && argv[1][2]) {
+        sig = signal_of(argv[1] + 2);
+        if (sig < 0) {
+            lb_puts_fd(ctx->fd_err, "kill: unknown signal\n");
+            return 1;
+        }
+        i = 2;
+    } else if (argv[1][0] == '-') {
         const char *s = argv[1] + 1;
         sig = signal_of(s);
         if (sig < 0) {
@@ -837,23 +887,50 @@ static int chmod_one(lb_ctx_t *ctx, const char *path, const char *spec, int recu
 
 int lb_applet_chmod(lb_ctx_t *ctx, int argc, char **argv) {
     int i, rc = 0;
-    int recursive = 0;
-    const char *spec;
-    int start;
-    if (argc >= 2 && strcmp(argv[1], "-R") == 0) recursive = 1;
-    start = recursive ? 3 : 2;
-    spec = recursive ? (argc > 2 ? argv[2] : NULL) : (argc > 1 ? argv[1] : NULL);
+    int recursive = 0, verbose = 0, changes = 0, quiet = 0;
+    const char *spec = NULL;
+    int start = 1;
+    for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
+        const char *o;
+        if (strcmp(argv[i], "--") == 0) {
+            i++;
+            break;
+        }
+        for (o = argv[i] + 1; *o; o++) {
+            if (*o == 'R') recursive = 1;
+            else if (*o == 'v') verbose = 1;
+            else if (*o == 'c') changes = 1;
+            else if (*o == 'f') quiet = 1;
+            else {
+                lb_puts_fd(ctx->fd_err, "chmod: invalid option\n");
+                return 1;
+            }
+        }
+    }
+    start = i;
+    spec = start < argc ? argv[start++] : NULL;
     if (!spec || start >= argc) {
         lb_puts_fd(ctx->fd_err, "chmod: missing operand\n");
         return 1;
     }
     for (i = start; i < argc; i++) {
         char path[LB_PATH_MAX];
+        lb_stat_t before, after;
         if (resolve_path(ctx, argv[i], path, sizeof(path)) != 0) {
-            rc = 1;
+            if (!quiet) rc = 1;
             continue;
         }
-        if (chmod_one(ctx, path, spec, recursive) != 0) rc = 1;
+        lb_stat(path, &before);
+        if (chmod_one(ctx, path, spec, recursive) != 0) {
+            if (!quiet) rc = 1;
+            continue;
+        }
+        lb_stat(path, &after);
+        if (verbose || (changes && before.mode != after.mode)) {
+            char line[LB_PATH_MAX + 64];
+            snprintf(line, sizeof(line), "mode of '%s' changed to %04o\n", argv[i], after.mode & 07777);
+            lb_puts_fd(ctx->fd_out, line);
+        }
     }
     return rc;
 }
@@ -884,14 +961,23 @@ int lb_applet_chown(lb_ctx_t *ctx, int argc, char **argv) {
     char spec[128];
     char *colon;
     int i, rc = 0;
-    int recursive = 0;
+    int recursive = 0, verbose = 0, changes = 0, quiet = 0;
     int spec_i = 1;
     int start = 2;
-    if (argc >= 2 && strcmp(argv[1], "-R") == 0) {
-        recursive = 1;
-        spec_i = 2;
-        start = 3;
+    i = 1;
+    while (i < argc && argv[i][0] == '-' && argv[i][1]) {
+        const char *o;
+        for (o = argv[i] + 1; *o; o++) {
+            if (*o == 'R') recursive = 1;
+            else if (*o == 'v') verbose = 1;
+            else if (*o == 'c') changes = 1;
+            else if (*o == 'f') quiet = 1;
+        }
+        i++;
     }
+    spec_i = i;
+    start = i + 1;
+    (void)changes;
     if (argc <= start) return 1;
     snprintf(spec, sizeof(spec), "%s", argv[spec_i]);
     colon = strchr(spec, ':');
@@ -906,38 +992,66 @@ int lb_applet_chown(lb_ctx_t *ctx, int argc, char **argv) {
             rc = 1;
             continue;
         }
-        if (chown_tree(ctx, path, uid, gid, recursive) != 0) rc = 1;
+        if (chown_tree(ctx, path, uid, gid, recursive) != 0) {
+            if (!quiet) rc = 1;
+            continue;
+        }
+        if (verbose) {
+            char line[LB_PATH_MAX + 48];
+            snprintf(line, sizeof(line), "changed ownership of '%s'\n", argv[i]);
+            lb_puts_fd(ctx->fd_out, line);
+        }
     }
     return rc;
 }
 
 int lb_applet_chgrp(lb_ctx_t *ctx, int argc, char **argv) {
     int gid = -1;
-    int i, rc = 0;
-    if (argc < 3) return 1;
-    if (lb_lookup_group(argv[1], &gid) != 0) return fail_cmd(ctx, "chgrp");
-    for (i = 2; i < argc; i++) {
+    int i, rc = 0, verbose = 0, quiet = 0, start = 1;
+    while (start < argc && argv[start][0] == '-' && argv[start][1]) {
+        const char *o;
+        for (o = argv[start] + 1; *o; o++) {
+            if (*o == 'v' || *o == 'c') verbose = 1;
+            else if (*o == 'f') quiet = 1;
+        }
+        start++;
+    }
+    if (argc < start + 2) return 1;
+    if (lb_lookup_group(argv[start], &gid) != 0) return fail_cmd(ctx, "chgrp");
+    for (i = start + 1; i < argc; i++) {
         char path[LB_PATH_MAX];
         if (resolve_path(ctx, argv[i], path, sizeof(path)) != 0) {
-            rc = 1;
+            if (!quiet) rc = 1;
             continue;
         }
         if (lb_chown(path, -1, gid) != 0) {
-            rc = 1;
-            fail_cmd(ctx, "chgrp");
+            if (!quiet) {
+                rc = 1;
+                fail_cmd(ctx, "chgrp");
+            }
+            continue;
+        }
+        if (verbose) {
+            char line[LB_PATH_MAX + 40];
+            snprintf(line, sizeof(line), "changed group of '%s'\n", argv[i]);
+            lb_puts_fd(ctx->fd_out, line);
         }
     }
     return rc;
 }
 
 int lb_applet_ln(lb_ctx_t *ctx, int argc, char **argv) {
-    int symbolic = 0, force = 0;
+    int symbolic = 0, force = 0, verbose = 0, no_deref = 0, no_target_dir = 0;
     int i = 1;
     char target[LB_PATH_MAX], name[LB_PATH_MAX];
     const char *src, *dst;
+    lb_stat_t ds;
     for (; i < argc; i++) {
         if (strcmp(argv[i], "-s") == 0) symbolic = 1;
         else if (strcmp(argv[i], "-f") == 0) force = 1;
+        else if (strcmp(argv[i], "-v") == 0) verbose = 1;
+        else if (strcmp(argv[i], "-n") == 0) no_deref = 1;
+        else if (strcmp(argv[i], "-T") == 0) no_target_dir = 1;
         else break;
     }
     if (i + 1 >= argc) {
@@ -947,6 +1061,15 @@ int lb_applet_ln(lb_ctx_t *ctx, int argc, char **argv) {
     src = argv[i];
     dst = argv[i + 1];
     if (resolve_path(ctx, dst, name, sizeof(name)) != 0) return 1;
+    if (!no_target_dir && (no_deref ? lb_lstat(name, &ds) : lb_stat(name, &ds)) == 0 && ds.is_dir &&
+        !(no_deref && ds.is_lnk)) {
+        char joined[LB_PATH_MAX];
+        const char *base = src;
+        const char *p;
+        for (p = src; *p; p++) if (*p == '/' || *p == '\\') base = p + 1;
+        if (lb_path_join(name, base, joined, sizeof(joined)) != 0) return 1;
+        snprintf(name, sizeof(name), "%s", joined);
+    }
     if (symbolic) {
         snprintf(target, sizeof(target), "%s", src);
         if (force) lb_unlink(name);
@@ -955,6 +1078,11 @@ int lb_applet_ln(lb_ctx_t *ctx, int argc, char **argv) {
         if (resolve_path(ctx, src, target, sizeof(target)) != 0) return 1;
         if (force) lb_unlink(name);
         if (lb_link(target, name) != 0) return fail_cmd(ctx, "ln");
+    }
+    if (verbose) {
+        char line[LB_PATH_MAX * 2 + 8];
+        snprintf(line, sizeof(line), "'%s' -> '%s'\n", name, src);
+        lb_puts_fd(ctx->fd_out, line);
     }
     return 0;
 }
@@ -974,14 +1102,20 @@ int lb_applet_hostname(lb_ctx_t *ctx, int argc, char **argv) {
 int lb_applet_free(lb_ctx_t *ctx, int argc, char **argv) {
     unsigned long total = 0, avail = 0;
     char line[128];
-    int human = 0, mega = 0, i;
+    int human = 0, mega = 0, bytes = 0, giga = 0, kilo = 0, i;
     for (i = 1; i < argc; i++) {
         if (strchr(argv[i], 'h')) human = 1;
         if (strchr(argv[i], 'm')) mega = 1;
+        if (strchr(argv[i], 'b')) bytes = 1;
+        if (strchr(argv[i], 'g')) giga = 1;
+        if (strchr(argv[i], 'k')) kilo = 1;
     }
     if (lb_meminfo(&total, &avail) != 0) return fail_cmd(ctx, "free");
     if (human) snprintf(line, sizeof(line), "Mem: %.1fM %.1fM\n", (double)total / 1024.0, (double)avail / 1024.0);
+    else if (bytes) snprintf(line, sizeof(line), "Mem: %lu %lu\n", total * 1024UL, avail * 1024UL);
+    else if (giga) snprintf(line, sizeof(line), "Mem: %lu %lu\n", total / (1024UL * 1024UL), avail / (1024UL * 1024UL));
     else if (mega) snprintf(line, sizeof(line), "Mem: %lu %lu\n", total / 1024, avail / 1024);
+    else if (kilo) snprintf(line, sizeof(line), "Mem: %lu %lu\n", total, avail);
     else snprintf(line, sizeof(line), "Mem: %lu %lu\n", total, avail);
     return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
 }

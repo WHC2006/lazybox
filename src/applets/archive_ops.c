@@ -124,7 +124,9 @@ static void bw_match(bw_t *w, int len, int dist) {
 #define GZ_HSIZE 8192
 
 /* deflate a whole buffer as one final fixed-Huffman block */
-static int deflate_all(const unsigned char *in, size_t n, mbuf_t *out) {
+static int deflate_all_level(const unsigned char *in, size_t n, mbuf_t *out, int level) {
+    int probe_limit = 8 + level * 12;
+    size_t min_match = level <= 2 ? 4 : 3;
     int *head = malloc(GZ_HSIZE * sizeof(int));
     int *prev = n ? malloc(n * sizeof(int)) : NULL;
     size_t pos = 0;
@@ -147,7 +149,7 @@ static int deflate_all(const unsigned char *in, size_t n, mbuf_t *out) {
             int probes = 0;
             size_t maxlen = n - pos;
             if (maxlen > 258) maxlen = 258;
-            while (cand >= 0 && probes < 64) {
+            while (cand >= 0 && probes < probe_limit) {
                 size_t dist = pos - (size_t)cand;
                 size_t l = 0;
                 if (dist > 32768) break;
@@ -161,7 +163,7 @@ static int deflate_all(const unsigned char *in, size_t n, mbuf_t *out) {
                 probes++;
             }
         }
-        if (best_len >= 3) {
+        if (best_len >= min_match) {
             size_t k;
             bw_match(&w, (int)best_len, (int)best_dist);
             for (k = 0; k < best_len; k++) {
@@ -424,13 +426,22 @@ static uint32_t get_u32le(const unsigned char *p) {
 
 /* ------------------------------------------------------------------ gzip */
 
+static int gz_compress_level(const unsigned char *in, size_t n, mbuf_t *out, int level);
+
 static int gz_compress_buf(const unsigned char *in, size_t n, mbuf_t *out) {
-    static const unsigned char hdr[10] = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3};
+    return gz_compress_level(in, n, out, 6);
+}
+
+static int gz_compress_level(const unsigned char *in, size_t n, mbuf_t *out, int level) {
+    unsigned char hdr[10] = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3};
     unsigned char tail[8];
     mbuf_t body;
+    if (level < 1) level = 1;
+    if (level > 9) level = 9;
+    hdr[8] = (unsigned char)(level <= 2 ? 4 : (level >= 8 ? 2 : 0));
     memset(&body, 0, sizeof(body));
     if (mbuf_put(out, hdr, sizeof(hdr)) != 0) return -1;
-    if (deflate_all(in, n, &body) != 0) return -1;
+    if (deflate_all_level(in, n, &body, level) != 0) return -1;
     if (mbuf_put(out, body.p, body.n) != 0) {
         free(body.p);
         return -1;
@@ -496,14 +507,59 @@ int lb_gunzip_mem(const unsigned char *in, size_t n, unsigned char **out, size_t
     return *out ? 0 : -1;
 }
 
-/* gzip [-d] [-c] [-k] [-1..-9] [FILE...]; argv[0] may be gunzip or zcat. */
+static int gzip_add_file(char ***files, int *nf, int *cap, const char *name) {
+    char *copy;
+    if (*nf == *cap) {
+        int nc = *cap ? *cap * 2 : 16;
+        char **nv = realloc(*files, (size_t)nc * sizeof(char *));
+        if (!nv) return -1;
+        *files = nv;
+        *cap = nc;
+    }
+    copy = malloc(strlen(name) + 1);
+    if (!copy) return -1;
+    strcpy(copy, name);
+    (*files)[(*nf)++] = copy;
+    return 0;
+}
+
+static int gzip_walk(lb_ctx_t *ctx, const char *shown, char ***files, int *nf, int *cap, int decompress) {
+    char path[LB_PATH_MAX];
+    lb_stat_t st;
+    lb_dir_t *dir;
+    lb_dirent_t ent;
+    if (lb_path_resolve(ctx, shown, path, sizeof(path)) != 0) return -1;
+    if (lb_stat(path, &st) != 0) return gzip_add_file(files, nf, cap, shown);
+    if (!st.is_dir) return gzip_add_file(files, nf, cap, shown);
+    dir = lb_opendir(path);
+    if (!dir) return -1;
+    while (lb_readdir(dir, &ent) == 1) {
+        char child[LB_PATH_MAX];
+        if (strcmp(ent.name, ".") == 0 || strcmp(ent.name, "..") == 0) continue;
+        snprintf(child, sizeof(child), "%s/%s", shown, ent.name);
+        if (gzip_walk(ctx, child, files, nf, cap, decompress) != 0) {
+            lb_closedir(dir);
+            return -1;
+        }
+    }
+    lb_closedir(dir);
+    (void)decompress;
+    return 0;
+}
+
+/* gzip [-d] [-c] [-k] [-1..-9] [-l] [-t] [-f] [-r] [FILE...] */
 int lb_applet_gzip(lb_ctx_t *ctx, int argc, char **argv) {
-    int decompress, to_stdout, keep, i, rc = 0, nf = 0;
-    const char *files[256];
+    int decompress, to_stdout, keep, force, recursive, listing, testing;
+    int level = 6, i, rc = 0, nf = 0, cap = 0;
+    char **files = NULL;
     const char *self = argc > 0 ? argv[0] : "gzip";
     decompress = strcmp(self, "gunzip") == 0 || strcmp(self, "zcat") == 0;
     to_stdout = strcmp(self, "zcat") == 0;
     keep = 0;
+    force = 0;
+    recursive = 0;
+    listing = 0;
+    testing = 0;
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (a[0] != '-' || !a[1]) continue;
@@ -514,15 +570,23 @@ int lb_applet_gzip(lb_ctx_t *ctx, int argc, char **argv) {
         if (strcmp(a, "--decompress") == 0 || strcmp(a, "--uncompress") == 0) decompress = 1;
         else if (strcmp(a, "--stdout") == 0 || strcmp(a, "--to-stdout") == 0) to_stdout = 1;
         else if (strcmp(a, "--keep") == 0) keep = 1;
-        else if (a[1] >= '1' && a[1] <= '9' && !a[2]) continue;
+        else if (a[1] >= '1' && a[1] <= '9' && !a[2]) level = a[1] - '0';
+        else if (strcmp(a, "--list") == 0) listing = 1;
+        else if (strcmp(a, "--test") == 0) testing = 1;
+        else if (strcmp(a, "--force") == 0) force = 1;
+        else if (strcmp(a, "--recursive") == 0) recursive = 1;
         else {
             const char *o;
             for (o = a + 1; *o; o++) {
-                if (*o == 'd') decompress = 1;
+                if (*o >= '1' && *o <= '9') level = *o - '0';
+                else if (*o == 'd') decompress = 1;
                 else if (*o == 'c') to_stdout = 1;
                 else if (*o == 'k') keep = 1;
-                else if (*o == 'f') continue;
+                else if (*o == 'f') force = 1;
                 else if (*o == 'v') continue;
+                else if (*o == 'l') listing = 1;
+                else if (*o == 't') testing = 1;
+                else if (*o == 'r') recursive = 1;
                 else {
                     lb_puts_fd(ctx->fd_err, "gzip: usage: gzip [-dc] [FILE...]\n");
                     return 1;
@@ -532,7 +596,8 @@ int lb_applet_gzip(lb_ctx_t *ctx, int argc, char **argv) {
     }
     for (i = 1; i < argc; i++) {
         if (argv[i][0] == '-' && argv[i][1]) continue;
-        if (nf < (int)(sizeof(files) / sizeof(files[0]))) files[nf++] = argv[i];
+        if (recursive) gzip_walk(ctx, argv[i], &files, &nf, &cap, decompress);
+        else gzip_add_file(&files, &nf, &cap, argv[i]);
     }
     if (nf == 0) {
         mbuf_t in, out;
@@ -542,15 +607,50 @@ int lb_applet_gzip(lb_ctx_t *ctx, int argc, char **argv) {
             free(in.p);
             return 1;
         }
-        if ((decompress ? gz_decompress_buf(in.p, in.n, &out) : gz_compress_buf(in.p, in.n, &out)) != 0) {
+        if (testing) decompress = 1;
+        if ((decompress ? gz_decompress_buf(in.p, in.n, &out) : gz_compress_level(in.p, in.n, &out, level)) != 0) {
             lb_puts_fd(ctx->fd_err, decompress ? "gzip: not in gzip format\n" : "gzip: cannot compress\n");
             free(in.p);
             free(out.p);
             return 1;
         }
-        if (write_all_fd(ctx->fd_out, out.p, out.n) != 0) rc = 1;
+        if (!testing && write_all_fd(ctx->fd_out, out.p, out.n) != 0) rc = 1;
         free(in.p);
         free(out.p);
+        free(files);
+        return rc;
+    }
+    if (listing) {
+        lb_puts_fd(ctx->fd_out, "  compressed uncompressed  ratio uncompressed_name\n");
+        for (i = 0; i < nf; i++) {
+            char path[LB_PATH_MAX], line[LB_PATH_MAX + 80];
+            mbuf_t in;
+            lb_stat_t st;
+            uint32_t usize = 0;
+            double ratio = 0;
+            memset(&in, 0, sizeof(in));
+            if (lb_path_resolve(ctx, files[i], path, sizeof(path)) != 0 || lb_stat(path, &st) != 0) {
+                rc = 1;
+                continue;
+            }
+            {
+                int fd = lb_open(path, LB_O_RDONLY, 0);
+                if (fd < 0 || read_all_fd(fd, &in) != 0) {
+                    if (fd >= 0) lb_close(fd);
+                    free(in.p);
+                    rc = 1;
+                    continue;
+                }
+                lb_close(fd);
+            }
+            if (in.n >= 4) usize = get_u32le(in.p + in.n - 4);
+            if (usize) ratio = 100.0 * (1.0 - (double)st.size / (double)usize);
+            snprintf(line, sizeof(line), "%12lld %12u %5.1f%% %s\n", (long long)st.size, usize, ratio, files[i]);
+            lb_puts_fd(ctx->fd_out, line);
+            free(in.p);
+        }
+        for (i = 0; i < nf; i++) free(files[i]);
+        free(files);
         return rc;
     }
     for (i = 0; i < nf; i++) {
@@ -579,7 +679,8 @@ int lb_applet_gzip(lb_ctx_t *ctx, int argc, char **argv) {
             continue;
         }
         lb_close(fd);
-        if ((decompress ? gz_decompress_buf(in.p, in.n, &out) : gz_compress_buf(in.p, in.n, &out)) != 0) {
+        if (testing) decompress = 1;
+        if ((decompress ? gz_decompress_buf(in.p, in.n, &out) : gz_compress_level(in.p, in.n, &out, level)) != 0) {
             char line[LB_PATH_MAX + 64];
             snprintf(line, sizeof(line), "gzip: %s: %s\n", files[i],
                      decompress ? "not in gzip format" : "cannot compress");
@@ -587,6 +688,11 @@ int lb_applet_gzip(lb_ctx_t *ctx, int argc, char **argv) {
             free(in.p);
             free(out.p);
             rc = 1;
+            continue;
+        }
+        if (testing) {
+            free(in.p);
+            free(out.p);
             continue;
         }
         if (to_stdout) {
@@ -619,7 +725,18 @@ int lb_applet_gzip(lb_ctx_t *ctx, int argc, char **argv) {
                 strcpy(dest + nl, ".gz");
             }
             {
-                int ofd = lb_open(dest, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0644);
+                lb_stat_t dstst;
+                int ofd;
+                if (!force && lb_stat(dest, &dstst) == 0) {
+                    char line[LB_PATH_MAX + 64];
+                    snprintf(line, sizeof(line), "gzip: %s already exists\n", dest);
+                    lb_puts_fd(ctx->fd_err, line);
+                    free(in.p);
+                    free(out.p);
+                    rc = 1;
+                    continue;
+                }
+                ofd = lb_open(dest, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0644);
                 if (ofd < 0) {
                     char line[LB_PATH_MAX + 64];
                     snprintf(line, sizeof(line), "gzip: %s: %s\n", dest, lb_last_error());
@@ -635,6 +752,8 @@ int lb_applet_gzip(lb_ctx_t *ctx, int argc, char **argv) {
         free(in.p);
         free(out.p);
     }
+    for (i = 0; i < nf; i++) free(files[i]);
+    free(files);
     return rc;
 }
 
@@ -745,11 +864,33 @@ static int tar_add_dir(mbuf_t *b, lb_ctx_t *ctx, const char *fs_path, const char
     return 0;
 }
 
+static int tar_follow;
+static int tar_preserve;
+
 static int tar_add(mbuf_t *b, lb_ctx_t *ctx, const char *fs_path, const char *name, int depth) {
     lb_stat_t st;
     char clean[LB_PATH_MAX];
     if (depth > 64) return 0;
-    if (lb_stat(fs_path, &st) != 0) return -1;
+    if ((tar_follow ? lb_stat(fs_path, &st) : lb_lstat(fs_path, &st)) != 0) return -1;
+    if (!tar_follow && st.is_lnk) {
+        char target[LB_PATH_MAX];
+        char clean_link[LB_PATH_MAX];
+        if (lb_readlink(fs_path, target, sizeof(target)) != 0) return -1;
+        arc_name(name, clean_link, sizeof(clean_link));
+        if (tar_header(b, clean_link, 0, st.mtime, '2', st.mode ? (long long)st.mode : 0777) != 0) return -1;
+        if (b->n >= TAR_BLOCK) {
+            unsigned char *h = b->p + b->n - TAR_BLOCK;
+            unsigned sum = 0;
+            int i;
+            snprintf((char *)h + 157, 100, "%s", target);
+            memset(h + 148, ' ', 8);
+            for (i = 0; i < TAR_BLOCK; i++) sum += h[i];
+            snprintf((char *)h + 148, 8, "%06o", sum);
+            h[154] = 0;
+            h[155] = ' ';
+        }
+        return 0;
+    }
     arc_name(name, clean, sizeof(clean));
     if (st.is_dir) {
         size_t nl = strlen(clean);
@@ -859,6 +1000,25 @@ static int tar_walk(mbuf_t *b, lb_ctx_t *ctx, const char *base, int create, int 
                 while (nl > 1 && joined[strlen(joined) - 1] == '/') joined[strlen(joined) - 1] = 0;
                 mkdir_parents(joined);
                 lb_mkdir(joined);
+                if (tar_preserve) lb_chmod(joined, (unsigned)tar_parse_octal((const char *)h + 100, 8));
+            }
+        } else if (type == '2') {
+            char joined[LB_PATH_MAX];
+            char target[101];
+            memcpy(target, h + 157, 100);
+            target[100] = 0;
+            if (base && base[0]) {
+                char root[LB_PATH_MAX];
+                if (lb_path_resolve(ctx, base, root, sizeof(root)) == 0 &&
+                    lb_path_join(root, name, joined, sizeof(joined)) != 0)
+                    joined[0] = 0;
+            } else if (lb_path_resolve(ctx, name, joined, sizeof(joined)) != 0) {
+                joined[0] = 0;
+            }
+            if (joined[0] && !list) {
+                mkdir_parents(joined);
+                lb_unlink(joined);
+                if (lb_symlink(target, joined) != 0) rc = 1;
             }
         } else if (type == '0' || type == 0) {
             char joined[LB_PATH_MAX];
@@ -895,6 +1055,7 @@ static int tar_walk(mbuf_t *b, lb_ctx_t *ctx, const char *base, int create, int 
                         if (write_all_fd(fd, b->p + off, (size_t)size) != 0) rc = 1;
                     }
                     lb_close(fd);
+                    if (tar_preserve) lb_chmod(joined, (unsigned)tar_parse_octal((const char *)h + 100, 8));
                 }
             }
         } else if (verbose) {
@@ -910,7 +1071,9 @@ static int tar_walk(mbuf_t *b, lb_ctx_t *ctx, const char *base, int create, int 
 
 /* tar [-c|-x|-t] [-z] [-v] [-f ARCHIVE] [-C DIR] [NAME...] */
 int lb_applet_tar(lb_ctx_t *ctx, int argc, char **argv) {
-    int create = 0, extract = 0, list = 0, gz = 0, verbose = 0;
+    int create = 0, extract = 0, list = 0, gz = 0, bz = 0, xz = 0, verbose = 0;
+    tar_follow = 0;
+    tar_preserve = 0;
     tar_to_stdout = 0;
     tar_keep = 0;
     const char *archive = NULL;
@@ -944,6 +1107,10 @@ int lb_applet_tar(lb_ctx_t *ctx, int argc, char **argv) {
                 else if (*o == 'x') extract = 1;
                 else if (*o == 't') list = 1;
                 else if (*o == 'z') gz = 1;
+                else if (*o == 'j') bz = 1;
+                else if (*o == 'J') xz = 1;
+                else if (*o == 'h') tar_follow = 1;
+                else if (*o == 'p') tar_preserve = 1;
                 else if (*o == 'v') verbose = 1;
                 else if (*o == 'O') tar_to_stdout = 1;
                 else if (*o == 'k') tar_keep = 1;
@@ -998,6 +1165,18 @@ int lb_applet_tar(lb_ctx_t *ctx, int argc, char **argv) {
         if (tar_pad(&raw) != 0) rc = 1;
         if (gz) {
             if (gz_compress_buf(raw.p, raw.n, &out) != 0) rc = 1;
+        } else if (bz) {
+            unsigned char *enc = NULL;
+            size_t encn = 0;
+            if (lb_bz2_encode(raw.p, raw.n, &enc, &encn) != 0) rc = 1;
+            else if (mbuf_put(&out, enc, encn) != 0) rc = 1;
+            free(enc);
+        } else if (xz) {
+            unsigned char *enc = NULL;
+            size_t encn = 0;
+            if (lb_xz_encode(raw.p, raw.n, &enc, &encn) != 0) rc = 1;
+            else if (mbuf_put(&out, enc, encn) != 0) rc = 1;
+            free(enc);
         } else if (mbuf_put(&out, raw.p, raw.n) != 0) {
             rc = 1;
         }
@@ -1046,7 +1225,31 @@ int lb_applet_tar(lb_ctx_t *ctx, int argc, char **argv) {
         free(in.p);
         return 1;
     }
-    if (gz || (in.n > 2 && in.p[0] == 0x1f && in.p[1] == 0x8b)) {
+    if (bz || (in.n > 3 && in.p[0] == 'B' && in.p[1] == 'Z' && in.p[2] == 'h')) {
+        unsigned char *plain = NULL;
+        size_t plainn = 0;
+        if (lb_bz2_decode(in.p, in.n, &plain, &plainn) != 0) {
+            lb_puts_fd(ctx->fd_err, "tar: not a bzip2 stream\n");
+            free(in.p);
+            return 1;
+        }
+        free(in.p);
+        in.p = plain;
+        in.n = plainn;
+        in.cap = plainn;
+    } else if (xz || (in.n > 6 && in.p[0] == 0xfd && in.p[1] == '7' && in.p[2] == 'z')) {
+        unsigned char *plain = NULL;
+        size_t plainn = 0;
+        if (lb_xz_decode(in.p, in.n, &plain, &plainn) != 0) {
+            lb_puts_fd(ctx->fd_err, "tar: not an xz stream\n");
+            free(in.p);
+            return 1;
+        }
+        free(in.p);
+        in.p = plain;
+        in.n = plainn;
+        in.cap = plainn;
+    } else if (gz || (in.n > 2 && in.p[0] == 0x1f && in.p[1] == 0x8b)) {
         mbuf_t plain;
         memset(&plain, 0, sizeof(plain));
         if (gz_decompress_buf(in.p, in.n, &plain) != 0) {

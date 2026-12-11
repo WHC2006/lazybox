@@ -1,8 +1,8 @@
 # lazybox
 
 lazybox is a busybox-shaped multi-call binary written in C11: one executable that
-also answers to `sh`, `ls`, `grep`, `sed`, `awk`, `diff`, `tar`, `gzip` and ~100
-other names. It is layered as a platform adaptation layer (`lb_pal`), a shell
+also answers to `sh`, `ls`, `grep`, `sed`, `awk`, `diff`, `tar`, `gzip` and 446
+registered names. It is layered as a platform adaptation layer (`lb_pal`), a shell
 (`lb_sh`) and in-process applets, so the same source builds for Linux, Windows
 and Android from one Makefile and can also be embedded as a library. The
 utilities are in-tree rather than wrapped: the DEFLATE codec behind `gzip`, the
@@ -18,7 +18,7 @@ License: MIT. See [LICENSE](LICENSE). Vendored TRE keeps its own notices under `
 make                 # lazybox and liblazybox.a
 make windows         # lazybox.exe and liblazybox-win.a via x86_64-w64-mingw32-gcc
 make android         # lazybox-android and liblazybox-android.a when the NDK is present
-make check           # slice, stage1, p1, p2, stage2, embed, shell, sys, and sysshell tests on the host
+make check           # slice through opts, plus align tests on the host
 ```
 
 ```sh
@@ -27,7 +27,7 @@ LB_RUN=wine sh tests/slice.sh ./lazybox.exe
 LB_RUN=wine sh tests/shell.sh ./lazybox.exe
 ```
 
-`make check` builds the host binary and library, then runs `tests/slice.sh`, `tests/stage1.sh`, `tests/p1.sh`, `tests/p2.sh`, `tests/stage2.sh`, `tests/embed.sh`, `tests/shell.sh`, `tests/sys.sh`, and `tests/sysshell.sh`.
+`make check` builds the host binary and library, then runs `tests/slice.sh`, `tests/stage1.sh`, `tests/p1.sh`, `tests/p2.sh`, `tests/stage2.sh`, `tests/embed.sh`, `tests/shell.sh`, `tests/sys.sh`, `tests/sysshell.sh`, `tests/admin.sh`, `tests/small.sh`, `tests/pack.sh`, `tests/edit.sh`, `tests/proc.sh`, `tests/bootacct.sh`, `tests/disk.sh`, `tests/net.sh`, `tests/shellsvc.sh`, `tests/consolehw.sh`, `tests/opts.sh`, and `tests/align.sh`.
 
 ## Invocation
 
@@ -116,17 +116,29 @@ Applets:
 `lazybox --install DIR` creates `sh`, `init`, and command links in `DIR`.
 A binary named `sh`, `-sh`, `ash`, or `-ash` starts the shell. A binary named `init` runs `init`.
 
-`awk` is a practical subset: fields and `NF`/`NR`, arithmetic, comparisons, `&&`/`||`/`!`,
+`awk` supports fields and `NF`/`NR`, arithmetic, comparisons, `&&`/`||`/`!`,
 string concatenation, `~`/`!~` and `/re/` patterns, string and number functions
 (`length`, `substr`, `index`, `split`, `sprintf`, `tolower`, `toupper`, `int`,
 `sqrt`, `exp`, `log`, `sin`, `cos`, `atan2`), `print`/`printf`, assignments,
 `if`/`else`, `while`, `for`, `next`, `exit`, `BEGIN`/`END`, `-F`, `-v` and `-f`.
-Not implemented: arrays, user-defined functions, `getline`, `sub`/`gsub`, and
-assignment to `$0`/`$n`.
+It also supports arrays, `for (key in array)`, `delete`, `getline`, `sub`, `gsub`,
+`match`, `split` into an array, user functions with `return`, and assignment to
+`$0` and `$n`.
 
 `head` and `tail` take `-n N` or the shorthand `-N`. `gzip` compresses with its own
-DEFLATE encoder (LZ77 plus fixed Huffman codes) and reads both its own output and
-streams written by GNU gzip; `tar -z` uses the same codec.
+DEFLATE encoder and reads both its own output and streams written by GNU gzip;
+`tar -z` uses the same codec. `gzip` accepts levels `-1` through `-9`, plus `-l`,
+`-t`, `-f`, and `-r`.
+
+`bzip2`, `xz`, `lzma`, and `lzop` write standard streams that external tools can
+decode, and they still read the older lazybox stored format. `ssl_client` and
+`ssl_server` carry connection data as TLS 1.2.
+
+This alignment round also adds `crc32`, `sha384sum`, `sha3sum`, `xxd`, `iconv`,
+`join`, `ts`, `ttysize`, `pipe_progress`, `uuidgen`, `hexedit`, `flock`,
+`fatlabel`, `swaplabel`, `e2label`, `fatattr`, `nuke`, `getfattr`, `setfattr`,
+`volname`, `make`, `pdpmake`, `mim`, `lash`, `jn`, `drop`, `cdrop`, `pdrop`,
+and the remaining device, namespace, and network names listed by `--list`.
 
 Shell builtins:
 
