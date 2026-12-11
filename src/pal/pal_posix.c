@@ -3002,6 +3002,124 @@ int lb_setgid(int gid) {
     return 0;
 }
 
+static int open_console_fd(void) {
+    int fd = open("/dev/tty", O_RDWR);
+    if (fd < 0) fd = open("/dev/tty0", O_RDWR);
+    if (fd < 0) fd = open("/dev/console", O_RDWR);
+    return fd;
+}
+
+int lb_vt_switch(int n) {
+#ifdef __linux__
+    int fd = open_console_fd();
+    if (fd < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (ioctl(fd, 0x5606, n) != 0) {
+        set_err(strerror(errno));
+        close(fd);
+        return -1;
+    }
+    ioctl(fd, 0x5607, n);
+    close(fd);
+    return 0;
+#else
+    (void)n;
+    set_err("unsupported");
+    return -1;
+#endif
+}
+
+int lb_vt_dealloc(int n) {
+#ifdef __linux__
+    int fd = open_console_fd();
+    if (fd < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (ioctl(fd, 0x5608, n) != 0) {
+        set_err(strerror(errno));
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    return 0;
+#else
+    (void)n;
+    set_err("unsupported");
+    return -1;
+#endif
+}
+
+int lb_fgconsole(int *n) {
+#ifdef __linux__
+    int fd = open_console_fd();
+    unsigned short st[3];
+    if (fd < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (ioctl(fd, 0x5603, st) != 0) {
+        set_err(strerror(errno));
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    if (n) *n = st[0];
+    return 0;
+#else
+    (void)n;
+    set_err("unsupported");
+    return -1;
+#endif
+}
+
+int lb_kbd_mode(int set, int *mode) {
+#ifdef __linux__
+    int fd = open_console_fd();
+    int cur = 0;
+    if (fd < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (set) {
+        cur = mode ? *mode : 0;
+        if (ioctl(fd, 0x4B45, cur) != 0) {
+            set_err(strerror(errno));
+            close(fd);
+            return -1;
+        }
+    } else if (ioctl(fd, 0x4B44, &cur) != 0) {
+        set_err(strerror(errno));
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    if (mode && !set) *mode = cur;
+    return 0;
+#else
+    (void)set;
+    (void)mode;
+    set_err("unsupported");
+    return -1;
+#endif
+}
+
+int lb_console_beep(int freq, int ms) {
+#ifdef __linux__
+    int fd = open_console_fd();
+    if (fd >= 0) {
+        if (freq > 0) ioctl(fd, 0x4B2F, 1193180 / freq);
+        close(fd);
+    }
+#else
+    (void)freq;
+#endif
+    (void)ms;
+    return 0;
+}
+
 int lb_wait_any(int *pid, int *status) {
     int st = 0;
     pid_t p;

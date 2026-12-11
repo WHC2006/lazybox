@@ -245,6 +245,11 @@ int lb_net_table(const char *name, char *buf, size_t n);
 int lb_ping6(const char *host, int count, char *out, size_t n);
 int lb_ulimit(int which, long long *value, int set);
 int lb_times(double *user, double *sys);
+int lb_vt_switch(int n);
+int lb_vt_dealloc(int n);
+int lb_fgconsole(int *n);
+int lb_kbd_mode(int set, int *mode);
+int lb_console_beep(int freq, int ms);
 
 #ifdef __cplusplus
 }

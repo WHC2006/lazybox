@@ -98,7 +98,17 @@ Applets:
 `ipcalc`, `udhcpc6`, `udhcpd`, `netcat`,
 `crontab`, `crond`, `inetd`, `telnetd`, `tftpd`, `ftpd`, `acpid`, `watchdog`, `inotifyd`,
 `chpst`, `envdir`, `envuidgid`, `runsv`, `runsvdir`, `setuidgid`, `softlimit`, `sv`, `svc`,
-`svlogd`, `svok`.
+`svlogd`, `svok`,
+`chvt`, `deallocvt`, `dumpkmap`, `fgconsole`, `kbd_mode`, `loadfont`, `loadkmap`, `openvt`,
+`reset`, `resize`, `setconsole`, `setfont`, `setkeycodes`, `setlogcons`, `showkey`, `fbset`,
+`hdparm`, `setserial`, `microcom`, `beep`, `conspy`,
+`flashcp`, `flash_eraseall`, `flash_erase`, `flash_lock`, `flash_unlock`,
+`ubiattach`, `ubidetach`, `ubimkvol`, `ubirmvol`, `ubirsvol`, `ubiupdatevol`,
+`nandwrite`, `nanddump`, `i2cdetect`, `i2cdump`, `i2cget`, `i2cset`, `i2ctransfer`,
+`getenforce`, `setenforce`, `getsebool`, `setsebool`, `sestatus`, `chcon`, `restorecon`,
+`runcon`, `matchpathcon`, `selinuxenabled`, `load_policy`, `setfiles`,
+`ascii`, `bbconfig`, `bc`, `dc`, `cal`, `factor`, `shuf`, `tsort`, `makedevs`, `man`,
+`lpd`, `lpq`, `lpr`, `makemime`, `reformime`, `sendmail`, `popmaildir`.
 
 `lazybox --install DIR` creates `sh`, `init`, and command links in `DIR`.
 A binary named `sh`, `-sh`, `ash`, or `-ash` starts the shell. A binary named `init` runs `init`.

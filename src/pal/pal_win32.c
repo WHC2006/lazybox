@@ -1707,6 +1707,37 @@ int lb_times(double *user, double *sys) {
     return 0;
 }
 
+int lb_vt_switch(int n) {
+    (void)n;
+    set_err("unsupported");
+    return -1;
+}
+
+int lb_vt_dealloc(int n) {
+    (void)n;
+    set_err("unsupported");
+    return -1;
+}
+
+int lb_fgconsole(int *n) {
+    (void)n;
+    set_err("unsupported");
+    return -1;
+}
+
+int lb_kbd_mode(int set, int *mode) {
+    (void)set;
+    (void)mode;
+    set_err("unsupported");
+    return -1;
+}
+
+int lb_console_beep(int freq, int ms) {
+    (void)freq;
+    (void)ms;
+    return 0;
+}
+
 int lb_setuid(int uid) {
     (void)uid;
     return 0;
