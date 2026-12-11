@@ -3,6 +3,7 @@
 
 #include "lb_pal.h"
 #include "lazybox.h"
+#include "lb_config.h"
 
 #include <stddef.h>
 
@@ -67,6 +68,7 @@ typedef struct {
     int in_cond;
     int keep_fds;
     void *locals;
+    int vars_pending;
 } lb_ctx_t;
 
 void lb_local_leave(lb_ctx_t *ctx, int depth);
@@ -109,6 +111,8 @@ char **lb_env_for_child(lb_ctx_t *ctx, char **prefix, int nprefix);
 void lb_env_list_free(char **env);
 void lb_vars_free(lb_ctx_t *ctx);
 int lb_vars_load(lb_ctx_t *ctx);
+int lb_vars_ensure(lb_ctx_t *ctx);
+int lb_size_grow(size_t cap, size_t need, size_t *out);
 
 typedef struct {
     int argc;

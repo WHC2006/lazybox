@@ -22,6 +22,7 @@ int lb_applet_echo(lb_ctx_t *ctx, int argc, char **argv) {
             if (lb_puts_fd(ctx->fd_out, p) != 0) return 1;
         } else {
             while (*p) {
+                const char *start;
                 if (*p == '\\' && p[1]) {
                     char c = p[1];
                     if (c == 'n') c = '\n';
@@ -31,8 +32,9 @@ int lb_applet_echo(lb_ctx_t *ctx, int argc, char **argv) {
                     p += 2;
                     continue;
                 }
-                if (lb_write_all(ctx->fd_out, p, 1) != 0) return 1;
-                p++;
+                start = p;
+                while (*p && !(*p == '\\' && p[1])) p++;
+                if (lb_write_all(ctx->fd_out, start, (size_t)(p - start)) != 0) return 1;
             }
         }
         if (i + 1 < argc && lb_puts_fd(ctx->fd_out, " ") != 0) return 1;

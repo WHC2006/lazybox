@@ -20,6 +20,7 @@ int lb_path_join(const char *dir, const char *name, char *out, size_t n) {
     if (!dir || !name || !out || n == 0) return -1;
     dl = strlen(dir);
     nl = strlen(name);
+    if (dl > (size_t)-1 - nl - 2) return -1;
     need = dl + 1 + nl + 1;
     if (need > n) return -1;
     memcpy(out, dir, dl);
@@ -46,6 +47,7 @@ int lb_path_resolve(const lb_ctx_t *ctx, const char *in, char *out, size_t n) {
 int lb_ctx_env_get(const lb_ctx_t *ctx, const char *key, const char **val) {
     int i;
     if (!ctx || !key || !val) return -1;
+    if (lb_vars_ensure((lb_ctx_t *)ctx) != 0) return -1;
     for (i = 0; i < ctx->var_n; i++) {
         if (strcmp(ctx->vars[i].name, key) == 0) {
             *val = ctx->vars[i].value;
@@ -92,10 +94,14 @@ int lb_path_normalize(const char *in, char *out, size_t n) {
         if (strcmp(start, ".") == 0) continue;
         if (strcmp(start, "..") == 0) {
             if (np > 0 && strcmp(parts[np - 1], "..") != 0) np--;
-            else if (!abs && np < 256) parts[np++] = start;
+            else if (!abs) {
+                if (np >= 256) return -1;
+                parts[np++] = start;
+            }
             continue;
         }
-        if (np < 256) parts[np++] = start;
+        if (np >= 256) return -1;
+        parts[np++] = start;
     }
     if (plen) {
         if (plen + 1 >= n) return -1;
@@ -118,6 +124,19 @@ int lb_path_normalize(const char *in, char *out, size_t n) {
     if (o == 0) out[o++] = '.';
     if (o > 1 && out[o - 1] == '/') o--;
     out[o] = 0;
+    return 0;
+}
+
+int lb_size_grow(size_t cap, size_t need, size_t *out) {
+    size_t nc = cap;
+    if (!out) return -1;
+    if (need < cap) need = cap;
+    if (nc == 0) nc = 64;
+    while (nc < need) {
+        if (nc > (size_t)-1 / 2) return -1;
+        nc *= 2;
+    }
+    *out = nc;
     return 0;
 }
 

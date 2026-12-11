@@ -19,7 +19,14 @@ make                 # lazybox and liblazybox.a
 make windows         # lazybox.exe and liblazybox-win.a via x86_64-w64-mingw32-gcc
 make android         # lazybox-android and liblazybox-android.a when the NDK is present
 make check           # slice through opts, plus align tests on the host
+make core            # smallest command set, without the shell
+make shell           # core commands plus lazyshell
+make basic           # shell plus everyday file, text, and process commands
+make full            # every registered command; this is also the default
+make check-profiles  # build each preset and check its command list
 ```
+
+`PROFILE` selects the preset for `make`, `make windows`, and `make android`. The default is `full`. `LB_WITH_SHELL` can override whether the shell is included. `core` keeps `echo`, `printf`, `true`, `false`, `pwd`, `cat`, `ls`, `mkdir`, `rm`, `cp`, `mv`, `touch`, `test`, `basename`, `dirname`, `env`, `printenv`, `yes`, `sleep`, `head`, `tail`, and `wc`. `shell` adds the shell to that set. `basic` adds everyday commands such as `grep`, `sed`, `find`, `sort`, `tar`, and `gzip`. `full` keeps every registered name. A command left out of the current preset returns 127.
 
 ```sh
 ./lazybox -c "ls -la | grep .c > out.txt"

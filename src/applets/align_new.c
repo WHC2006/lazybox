@@ -15,10 +15,13 @@ static char *slurp_fd_a(int fd, size_t *outn) {
     for (;;) {
         int r;
         if (n + 4096 + 1 > cap) {
-            char *nb = realloc(buf, cap * 2);
+            size_t nc;
+            char *nb;
+            if (lb_size_grow(cap, n + 4096 + 1, &nc) != 0) { free(buf); return NULL; }
+            nb = realloc(buf, nc);
             if (!nb) { free(buf); return NULL; }
             buf = nb;
-            cap *= 2;
+            cap = nc;
         }
         r = lb_read(fd, buf + n, 4096);
         if (r < 0) { free(buf); return NULL; }

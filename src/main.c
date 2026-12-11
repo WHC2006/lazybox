@@ -173,6 +173,16 @@ int main(int argc, char **argv) {
     if (argc >= 2 && lb_applet_known(argv[1])) {
         return lb_applet_run(argv[1], argc - 1, argv + 1, 0, 1, 2);
     }
+    if (argc >= 2 && argv[1][0] != '-' && !lb_applet_known(argv[1]) &&
+        strcmp(argv[1], "sh") != 0 && strcmp(argv[1], "ash") != 0 &&
+        strcmp(argv[1], "bash") != 0 && strcmp(argv[1], "hush") != 0) {
+        lb_stat_t missing;
+        if (lb_stat(argv[1], &missing) != 0) {
+            lb_puts_fd(2, argv[1]);
+            lb_puts_fd(2, ": not found\n");
+            return 127;
+        }
+    }
     if (argc >= 2 && (strcmp(argv[1], "sh") == 0 || strcmp(argv[1], "ash") == 0 ||
                       strcmp(argv[1], "bash") == 0 || strcmp(argv[1], "hush") == 0)) {
         lb_shell_t *sh;

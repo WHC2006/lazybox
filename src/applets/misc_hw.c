@@ -20,7 +20,10 @@ static char *read_all(int fd, size_t *outn) {
         int r;
         if (n + 512 + 1 > cap) {
             char *nb;
-            cap *= 2;
+            if (lb_size_grow(cap, n + 512 + 1, &cap) != 0) {
+                free(buf);
+                return NULL;
+            }
             nb = realloc(buf, cap);
             if (!nb) {
                 free(buf);

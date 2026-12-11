@@ -6,5 +6,7 @@ liblazybox-win.a
 liblazybox-android.a
 build-android/
 *.o
+.profile-stamp
+.profile-stamp.new
 build/
 build-win/

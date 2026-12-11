@@ -2017,6 +2017,11 @@ static char *read_all_file(const char *path) {
     while ((c = fgetc(f)) != EOF) {
         if (n + 2 > cap) {
             char *nb;
+            if (cap > (size_t)-1 / 2) {
+                free(buf);
+                fclose(f);
+                return NULL;
+            }
             cap *= 2;
             nb = realloc(buf, cap);
             if (!nb) {

@@ -144,7 +144,11 @@ static char *read_file(lb_ctx_t *ctx, const char *rel, size_t *outn) {
         int r;
         if (n + 512 + 1 > cap) {
             char *nb;
-            cap *= 2;
+            if (lb_size_grow(cap, n + 512 + 1, &cap) != 0) {
+                free(buf);
+                lb_close(fd);
+                return NULL;
+            }
             nb = realloc(buf, cap);
             if (!nb) {
                 free(buf);

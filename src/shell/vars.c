@@ -165,6 +165,12 @@ void lb_vars_free(lb_ctx_t *ctx) {
     ctx->var_cap = 0;
 }
 
+int lb_vars_ensure(lb_ctx_t *ctx) {
+    if (!ctx || !ctx->vars_pending) return 0;
+    ctx->vars_pending = 0;
+    return lb_vars_load(ctx);
+}
+
 int lb_vars_load(lb_ctx_t *ctx) {
     char **snap = lb_env_snapshot();
     int i;

@@ -7,6 +7,25 @@ WIN_AR ?= x86_64-w64-mingw32-ar
 CFLAGS ?= -std=c11 -Wall -Wextra -O2 -g
 CPPFLAGS ?=
 INCLUDES = -Iinclude -Isrc -Ivendor/tre-regex
+PROFILE ?= full
+PROFILE_DEF = -DLB_PROFILE_FULL
+WITH_SHELL = 1
+ifeq ($(PROFILE),core)
+PROFILE_DEF = -DLB_PROFILE_CORE
+WITH_SHELL = 0
+endif
+ifeq ($(PROFILE),shell)
+PROFILE_DEF = -DLB_PROFILE_SHELL
+endif
+ifeq ($(PROFILE),basic)
+PROFILE_DEF = -DLB_PROFILE_BASIC
+endif
+ifdef LB_WITH_SHELL
+WITH_SHELL = $(LB_WITH_SHELL)
+endif
+PROFILE_DEF += -DLB_WITH_SHELL=$(WITH_SHELL)
+SECTION_FLAGS = -ffunction-sections -fdata-sections
+SECTION_LD = -Wl,--gc-sections
 
 UNAME_S := $(shell uname -s 2>/dev/null)
 POSIX_DEFS = -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
@@ -14,8 +33,12 @@ ifeq ($(UNAME_S),Darwin)
 POSIX_DEFS += -D_DARWIN_C_SOURCE
 endif
 
-CORE = src/path.c src/shell/lexer.c src/shell/parser.c src/shell/expand.c \
-	src/shell/exec.c src/shell/shell.c src/shell/builtin.c src/shell/vars.c \
+SHELL_SRC = src/shell/lexer.c src/shell/parser.c src/shell/expand.c \
+	src/shell/exec.c src/shell/shell.c src/shell/builtin.c
+ifeq ($(WITH_SHELL),0)
+SHELL_SRC =
+endif
+CORE = src/path.c src/runtime.c $(SHELL_SRC) src/shell/vars.c \
 	src/applets/registry.c \
 	src/applets/fs_ops.c src/applets/text_ops.c src/applets/sys_ops.c \
 	src/applets/misc_ops.c src/applets/diff_ops.c \
@@ -35,32 +58,38 @@ TRE = vendor/tre-regex/regcomp.c vendor/tre-regex/regexec.c \
 HOST_SRC = $(CORE) src/pal/pal_posix.c $(TRE)
 WIN_SRC = $(CORE) src/pal/pal_win32.c $(TRE)
 
-.PHONY: all windows android clean check
+.PHONY: all windows android clean check core shell basic full check-profiles
 
 ANDROID_AR ?= $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
 
 all: lazybox liblazybox.a
 
-lazybox: $(HOST_SRC) src/main.c
-	$(CC) $(CFLAGS) $(CPPFLAGS) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c -lpthread -lm
+.profile-stamp: FORCE
+	@echo '$(PROFILE) $(WITH_SHELL)' > $@.new
+	@if ! cmp -s $@.new $@; then mv $@.new $@; else rm -f $@.new; fi
+
+FORCE:
+
+lazybox: $(HOST_SRC) src/main.c .profile-stamp
+	$(CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c $(SECTION_LD) -lpthread -lm
 	@:
 	@# vendor warnings are expected from TRE; keep the link line simple
 
-liblazybox.a: $(HOST_SRC)
+liblazybox.a: $(HOST_SRC) .profile-stamp
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(CPPFLAGS) $(POSIX_DEFS) $(INCLUDES) -c $(HOST_SRC)
+	$(CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -c $(HOST_SRC)
 	$(AR) rcs $@ *.o
 	rm -f *.o
 
 windows: lazybox.exe liblazybox-win.a
 
-lazybox.exe: $(WIN_SRC) src/main.c
-	$(WIN_CC) $(CFLAGS) $(CPPFLAGS) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -w \
-		-o $@ $(WIN_SRC) src/main.c -static -lm -lws2_32
+lazybox.exe: $(WIN_SRC) src/main.c .profile-stamp
+	$(WIN_CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -w \
+		-o $@ $(WIN_SRC) src/main.c $(SECTION_LD) -static -lm -lws2_32
 
-liblazybox-win.a: $(WIN_SRC)
+liblazybox-win.a: $(WIN_SRC) .profile-stamp
 	@mkdir -p build-win
-	$(WIN_CC) $(CFLAGS) $(CPPFLAGS) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -c $(WIN_SRC)
+	$(WIN_CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -c $(WIN_SRC)
 	$(WIN_AR) rcs $@ *.o
 	rm -f *.o
 
@@ -71,16 +100,20 @@ ANDROID_CC ?= $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-and
 
 android: lazybox-android liblazybox-android.a
 
-lazybox-android: $(HOST_SRC) src/main.c
-	$(ANDROID_CC) $(CFLAGS) $(CPPFLAGS) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c -pthread -lm
+lazybox-android: $(HOST_SRC) src/main.c .profile-stamp
+	$(ANDROID_CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c $(SECTION_LD) -pthread -lm
 
-liblazybox-android.a: $(HOST_SRC)
+liblazybox-android.a: $(HOST_SRC) .profile-stamp
 	@mkdir -p build-android
-	$(ANDROID_CC) $(CFLAGS) $(CPPFLAGS) $(POSIX_DEFS) $(INCLUDES) -c $(HOST_SRC)
+	$(ANDROID_CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -c $(HOST_SRC)
 	$(ANDROID_AR) rcs $@ *.o
 	rm -f *.o
 
-check: lazybox liblazybox.a
+core shell basic full:
+	$(MAKE) PROFILE=$@ all
+
+check: 
+	$(MAKE) PROFILE=full lazybox liblazybox.a
 	sh tests/slice.sh ./lazybox
 	sh tests/stage1.sh ./lazybox
 	sh tests/p1.sh ./lazybox
@@ -103,6 +136,16 @@ check: lazybox liblazybox.a
 	sh tests/opts.sh ./lazybox
 	sh tests/align.sh ./lazybox
 
+check-profiles:
+	$(MAKE) PROFILE=core lazybox
+	sh tests/profile.sh core ./lazybox
+	$(MAKE) PROFILE=shell lazybox
+	sh tests/profile.sh shell ./lazybox
+	$(MAKE) PROFILE=basic lazybox
+	sh tests/profile.sh basic ./lazybox
+	$(MAKE) PROFILE=full lazybox
+	sh tests/profile.sh full ./lazybox
+
 clean:
-	rm -f lazybox lazybox.exe lazybox-android liblazybox.a liblazybox-win.a liblazybox-android.a *.o
+	rm -f lazybox lazybox.exe lazybox-android liblazybox.a liblazybox-win.a liblazybox-android.a *.o .profile-stamp .profile-stamp.new
 	rm -rf build build-win build-android

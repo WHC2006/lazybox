@@ -19,10 +19,13 @@ static char *slurp_path_c(lb_ctx_t *ctx, const char *name, size_t *outn) {
     for (;;) {
         int r;
         if (n + 2048 + 1 > cap) {
-            char *nb = realloc(buf, cap * 2);
+            size_t nc;
+            char *nb;
+            if (lb_size_grow(cap, n + 2048 + 1, &nc) != 0) { free(buf); lb_close(fd); return NULL; }
+            nb = realloc(buf, nc);
             if (!nb) { free(buf); lb_close(fd); return NULL; }
             buf = nb;
-            cap *= 2;
+            cap = nc;
         }
         r = lb_read(fd, buf + n, 2048);
         if (r < 0) { free(buf); lb_close(fd); return NULL; }

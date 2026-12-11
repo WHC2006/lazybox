@@ -9,6 +9,7 @@ int lb_applet_env(lb_ctx_t *ctx, int argc, char **argv) {
     int i;
     int start = 1;
     int empty = 0;
+    if (lb_vars_ensure(ctx) != 0) return 1;
     if (argc > 1 && strcmp(argv[1], "-i") == 0) {
         empty = 1;
         start = 2;

@@ -20,8 +20,13 @@ static char *slurp_fd(int fd, size_t *outn) {
     for (;;) {
         int r;
         if (n + 4096 + 1 > cap) {
-            size_t nc = cap * 2;
-            char *nb = realloc(buf, nc);
+            size_t nc;
+            char *nb;
+            if (lb_size_grow(cap, n + 4096 + 1, &nc) != 0) {
+                free(buf);
+                return NULL;
+            }
+            nb = realloc(buf, nc);
             if (!nb) {
                 free(buf);
                 return NULL;
@@ -201,6 +206,7 @@ int lb_applet_pwd(lb_ctx_t *ctx, int argc, char **argv) {
 
 int lb_applet_printenv(lb_ctx_t *ctx, int argc, char **argv) {
     int i, rc = 0;
+    if (lb_vars_ensure(ctx) != 0) return 1;
     if (argc < 2) {
         for (i = 0; i < ctx->var_n; i++) {
             if (!ctx->vars[i].exported) continue;

@@ -586,21 +586,3 @@ void lb_run_result_free(lb_run_result_t *r) {
     r->err = NULL;
 }
 
-int lb_applet_run(const char *name, int argc, char **argv, int fd_in, int fd_out, int fd_err) {
-    lb_ctx_t ctx;
-    const lb_applet_ent_t *ap;
-    lb_pal_init();
-    ap = lb_applet_lookup(name);
-    if (!ap) return 127;
-    memset(&ctx, 0, sizeof(ctx));
-    if (lb_getcwd(ctx.cwd, sizeof(ctx.cwd)) != 0) return 1;
-    if (lb_vars_load(&ctx) != 0) return 1;
-    ctx.fd_in = fd_in;
-    ctx.fd_out = fd_out;
-    ctx.fd_err = fd_err;
-    {
-        int rc = ap->fn(&ctx, argc, argv);
-        lb_vars_free(&ctx);
-        return rc;
-    }
-}
