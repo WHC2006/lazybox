@@ -1,0 +1,10 @@
+lazybox
+lazybox.exe
+lazybox-android
+liblazybox.a
+liblazybox-win.a
+liblazybox-android.a
+build-android/
+*.o
+build/
+build-win/

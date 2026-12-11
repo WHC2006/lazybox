@@ -1,0 +1,74 @@
+# lazybox
+
+A small C11 multi-call utility and shell, split into an OS adaptation layer (`lb_pal`), a shell (`lb_sh`), and in-process applets.
+
+License: MIT. See [LICENSE](LICENSE). Vendored TRE keeps its own notices under `vendor/tre-regex`.
+
+## Build
+
+```sh
+make                 # lazybox and liblazybox.a
+make windows         # lazybox.exe and liblazybox-win.a via x86_64-w64-mingw32-gcc
+make android         # lazybox-android and liblazybox-android.a when the NDK is present
+make check           # slice, stage1, p1, p2, stage2, embed, and shell tests on the host
+```
+
+```sh
+./lazybox -c "ls -la | grep .c > out.txt"
+LB_RUN=wine sh tests/slice.sh ./lazybox.exe
+LB_RUN=wine sh tests/shell.sh ./lazybox.exe
+```
+
+`make check` builds the host binary and library, then runs `tests/slice.sh`, `tests/stage1.sh`, `tests/p1.sh`, `tests/p2.sh`, `tests/stage2.sh`, `tests/embed.sh`, and `tests/shell.sh`.
+
+## Invocation
+
+```sh
+lazybox -c command
+lazybox --applet name [args...]
+lazybox name [args...]
+lazybox sh
+lazybox sh -c command [name [args...]]
+lazybox sh -s [args...]
+lazybox sh file [args...]
+lazybox file
+lazybox --list
+lazybox --help
+```
+
+- `-c` runs one command string.
+- `--applet` runs a registered applet in the current process. The same happens when the executable basename, or the first argument, is an applet name.
+- `sh` with no script reads standard input. A terminal starts interactive mode. `PS1` defaults to `$ `, and `PS2` defaults to `> `.
+- `sh -c` runs a string. The optional name becomes `$0`, and the following arguments become positional parameters.
+- `sh -s` reads standard input and sets positional parameters from the remaining arguments.
+- `sh file` runs a script and sets positional parameters from the remaining arguments.
+- A first argument that names an existing file, and is not a directory, runs that file as a script.
+- `--list` prints the registered applet names, one per line.
+- `--help` and `-h` print the invocation summary and the applet names.
+
+If the executable basename is `busybox` or `busybox.exe`, the same multi-call rules apply, including `busybox sh -c`.
+
+## Commands
+
+Applets:
+
+`echo`, `cat`, `ls`, `grep`, `mkdir`, `touch`, `cp`, `mv`, `rm`, `head`, `tail`, `wc`, `sed`, `find`, `xargs`, `sort`, `uniq`, `cut`, `tr`, `env`, `which`, `dirname`, `basename`, `sha256sum`.
+
+Shell builtins:
+
+`cd`, `pwd`, `export`, `unset`, `true`, `false`, `test`, `[`, `sh`, `exit`, `break`, `continue`, `return`, `shift`, `set`, `.`, `eval`, `exec`, `read`, `readonly`, `wait`, `trap`, `umask`, `getopts`, `command`, `alias`, `unalias`, `jobs`, `fg`, `bg`.
+
+The shell covers pipelines, redirections, `;`, `&&`, `||`, variables, `if`, `for`, `while`, `until`, `case`, functions, command substitution, grouping, subshells, here-documents, background jobs, field splitting, tilde expansion, arithmetic expansion, and parameter expansion.
+
+## Embedding
+
+Public headers are [include/lazybox.h](include/lazybox.h) and [include/lb_pal.h](include/lb_pal.h).
+
+- `lb_shell_new` creates a shell. `opts->cwd` sets the initial virtual directory.
+- `lb_shell_run` captures stdout and stderr separately.
+- `lb_shell_capture` runs a command in a directory and returns stdout and stderr together, in write order. `max_out` of 0 means 512 KiB. Output past the limit is discarded and `truncated` is set.
+- `lb_shell_run_fds` runs a command on explicit descriptors.
+- `lb_applet_run` runs one registered applet.
+- `lb_shell_free` releases the shell.
+
+Paths at the platform boundary are UTF-8 and use `/`. Applets return a status code and write through the descriptors bound to the current shell context. Library initialization does not change the host standard streams. The standalone program sets binary standard streams itself.

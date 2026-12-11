@@ -1,0 +1,447 @@
+#include "sh.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int push_tok(lb_toklist_t *list, lb_tok_kind kind, char *text, unsigned char *quoted) {
+    if (list->n == list->cap) {
+        int nc = list->cap ? list->cap * 2 : 8;
+        lb_tok_t *nt = realloc(list->toks, (size_t)nc * sizeof(lb_tok_t));
+        if (!nt) return -1;
+        list->toks = nt;
+        list->cap = nc;
+    }
+    list->toks[list->n].kind = kind;
+    list->toks[list->n].text = text;
+    list->toks[list->n].quoted = quoted;
+    list->toks[list->n].extra = NULL;
+    list->n++;
+    return 0;
+}
+
+static int word_add(char **text, unsigned char **quoted, size_t *len, size_t *cap, char c, unsigned char q) {
+    if (*len + 2 > *cap) {
+        size_t nc = *cap ? *cap * 2 : 16;
+        char *nt = realloc(*text, nc);
+        unsigned char *nq = realloc(*quoted, nc);
+        if (!nt || !nq) {
+            free(nt);
+            free(nq);
+            return -1;
+        }
+        *text = nt;
+        *quoted = nq;
+        *cap = nc;
+    }
+    (*text)[*len] = c;
+    (*quoted)[*len] = q;
+    (*len)++;
+    (*text)[*len] = 0;
+    (*quoted)[*len] = 0;
+    return 0;
+}
+
+static int is_op_start(const char *p) {
+    if (*p == '|' || *p == '<' || *p == '>' || *p == ';') return 1;
+    if (*p == '&' || *p == '(' || *p == ')') return 1;
+    if (*p == '{' || *p == '}') return 1;
+    return 0;
+}
+
+static int is_word_break(const char *p) {
+    if (*p == '|' || *p == '<' || *p == '>' || *p == ';') return 1;
+    if (*p == '&' || *p == '(' || *p == ')') return 1;
+    return 0;
+}
+
+static int copy_subst(const char **pp, char **text, unsigned char **quoted, size_t *len, size_t *cap, unsigned char q) {
+    const char *p = *pp;
+    if (p[0] == '$' && p[1] == '(') {
+        int depth = 0;
+        if (word_add(text, quoted, len, cap, *p, q) != 0) return -1;
+        p++;
+        do {
+            if (*p == '(') depth++;
+            else if (*p == ')') depth--;
+            if (word_add(text, quoted, len, cap, *p, q) != 0) return -1;
+            p++;
+        } while (*p && depth > 0);
+        *pp = p;
+        return 1;
+    }
+    if (*p == '`') {
+        if (word_add(text, quoted, len, cap, *p, q) != 0) return -1;
+        p++;
+        while (*p && *p != '`') {
+            if (word_add(text, quoted, len, cap, *p, q) != 0) return -1;
+            p++;
+        }
+        if (*p == '`') {
+            if (word_add(text, quoted, len, cap, *p, q) != 0) return -1;
+            p++;
+        }
+        *pp = p;
+        return 1;
+    }
+    return 0;
+}
+
+static int read_hdoc_body(const char **pp, char **body, int strip) {
+    const char *p = *pp;
+    char *buf = calloc(1, 1);
+    size_t len = 0;
+    if (!buf) return -1;
+    while (*p) {
+        const char *start = p;
+        const char *line;
+        size_t n;
+        char *nb;
+        while (*p && *p != '\n') p++;
+        line = start;
+        n = (size_t)(p - start);
+        if (n && line[n - 1] == '\r') n--;
+        {
+            const char *cmp = line;
+            size_t cn = n;
+            if (strip) {
+                while (cn && (*cmp == '\t')) {
+                    cmp++;
+                    cn--;
+                }
+            }
+            /* delimiter comparison happens in caller via stored delimiter; body includes lines */
+            (void)cmp;
+            (void)cn;
+        }
+        nb = realloc(buf, len + n + 2);
+        if (!nb) {
+            free(buf);
+            return -1;
+        }
+        buf = nb;
+        memcpy(buf + len, line, n);
+        len += n;
+        buf[len++] = '\n';
+        buf[len] = 0;
+        if (*p == '\n') p++;
+        *pp = p;
+        /* caller stops by comparing; this helper reads one line into body via side effect */
+        break;
+    }
+    *body = buf;
+    return 0;
+}
+
+int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
+    const char *p = line;
+    int pending[16];
+    int npend = 0;
+    memset(out, 0, sizeof(*out));
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == '\r') p++;
+        if (!*p) break;
+        if (*p == '\n') {
+            if (push_tok(out, TOK_NL, NULL, NULL) != 0) goto oom;
+            p++;
+            if (npend) {
+                int pi;
+                for (pi = 0; pi < npend; pi++) {
+                    int ti = pending[pi];
+                    const char *delim = out->toks[ti].text ? out->toks[ti].text : "";
+                    int strip = out->toks[ti].kind == TOK_HDOC_STRIP;
+                    char *body = calloc(1, 1);
+                    size_t bl = 0;
+                    if (!body) goto oom;
+                    while (*p) {
+                        const char *start = p;
+                        size_t n, cn;
+                        const char *cmp;
+                        char *nb;
+                        while (*p && *p != '\n') p++;
+                        n = (size_t)(p - start);
+                        if (n && start[n - 1] == '\r') n--;
+                        cmp = start;
+                        cn = n;
+                        if (strip) {
+                            while (cn && *cmp == '\t') {
+                                cmp++;
+                                cn--;
+                            }
+                        }
+                        if (cn == strlen(delim) && memcmp(cmp, delim, cn) == 0) {
+                            if (*p == '\n') p++;
+                            break;
+                        }
+                        nb = realloc(body, bl + n + 2);
+                        if (!nb) {
+                            free(body);
+                            goto oom;
+                        }
+                        body = nb;
+                        if (strip) {
+                            const char *s = start;
+                            size_t left = n;
+                            while (left && *s == '\t') {
+                                s++;
+                                left--;
+                            }
+                            memcpy(body + bl, s, left);
+                            bl += left;
+                        } else {
+                            memcpy(body + bl, start, n);
+                            bl += n;
+                        }
+                        body[bl++] = '\n';
+                        body[bl] = 0;
+                        if (*p == '\n') p++;
+                    }
+                    out->toks[ti].extra = body;
+                }
+                npend = 0;
+            }
+            continue;
+        }
+        if (*p == '(') {
+            if (push_tok(out, TOK_LPAREN, NULL, NULL) != 0) goto oom;
+            p++;
+            continue;
+        }
+        if (*p == ')') {
+            if (push_tok(out, TOK_RPAREN, NULL, NULL) != 0) goto oom;
+            p++;
+            continue;
+        }
+        if (*p == '&') {
+            if (p[1] == '&') {
+                if (push_tok(out, TOK_AND, NULL, NULL) != 0) goto oom;
+                p += 2;
+            } else {
+                if (push_tok(out, TOK_AMP, NULL, NULL) != 0) goto oom;
+                p++;
+            }
+            continue;
+        }
+        if (*p == '#') {
+            while (*p && *p != '\n') p++;
+            continue;
+        }
+        if (*p == '{') {
+            if (push_tok(out, TOK_LBRACE, NULL, NULL) != 0) goto oom;
+            p++;
+            continue;
+        }
+        if (*p == '}') {
+            if (push_tok(out, TOK_RBRACE, NULL, NULL) != 0) goto oom;
+            p++;
+            continue;
+        }
+        if (*p == ';') {
+            if (p[1] == ';') {
+                if (push_tok(out, TOK_DSEMI, NULL, NULL) != 0) goto oom;
+                p += 2;
+            } else {
+                if (push_tok(out, TOK_SEMI, NULL, NULL) != 0) goto oom;
+                p++;
+            }
+            continue;
+        }
+        if (*p == '|') {
+            if (p[1] == '|') {
+                if (push_tok(out, TOK_OR, NULL, NULL) != 0) goto oom;
+                p += 2;
+            } else {
+                if (push_tok(out, TOK_PIPE, NULL, NULL) != 0) goto oom;
+                p++;
+            }
+            continue;
+        }
+        if (*p == '<') {
+            if (p[1] == '<') {
+                lb_tok_kind hk = TOK_HDOC;
+                p += 2;
+                if (*p == '-') {
+                    hk = TOK_HDOC_STRIP;
+                    p++;
+                }
+                if (push_tok(out, hk, NULL, NULL) != 0) goto oom;
+                if (npend < 16) pending[npend++] = out->n; /* delimiter is next word; store its future index */
+                continue;
+            }
+            if (push_tok(out, TOK_IN, NULL, NULL) != 0) goto oom;
+            p++;
+            continue;
+        }
+        if (*p == '>') {
+            p++;
+            if (*p == '>') {
+                if (push_tok(out, TOK_APPEND, NULL, NULL) != 0) goto oom;
+                p++;
+            } else {
+                if (push_tok(out, TOK_OUT, NULL, NULL) != 0) goto oom;
+            }
+            continue;
+        }
+        /* 2> 2>> 2>&1 only when 2 begins a token */
+        if (*p == '2' && p[1] == '>') {
+            p += 2;
+            if (p[0] == '&' && p[1] == '1' &&
+                (p[2] == '\0' || p[2] == ' ' || p[2] == '\t' || is_op_start(p + 2))) {
+                if (push_tok(out, TOK_ERR_TO_OUT, NULL, NULL) != 0) goto oom;
+                p += 2;
+            } else if (*p == '>') {
+                if (push_tok(out, TOK_ERR_APPEND, NULL, NULL) != 0) goto oom;
+                p++;
+            } else {
+                if (push_tok(out, TOK_ERR, NULL, NULL) != 0) goto oom;
+            }
+            continue;
+        }
+        {
+            char *text = NULL;
+            unsigned char *quoted = NULL;
+            size_t len = 0, cap = 0;
+            while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && !is_word_break(p)) {
+                if (*p == '\'') {
+                    p++;
+                    while (*p && *p != '\'') {
+                        if (word_add(&text, &quoted, &len, &cap, *p, 1) != 0) goto oom_word;
+                        p++;
+                    }
+                    if (*p != '\'') {
+                        snprintf(err, errn, "unterminated quote");
+                        free(text);
+                        free(quoted);
+                        lb_toklist_free(out);
+                        return -1;
+                    }
+                    p++;
+                    continue;
+                }
+                if (*p == '"') {
+                    p++;
+                    while (*p && *p != '"') {
+                        int cs;
+                        if (*p == '\\' && (p[1] == '"' || p[1] == '\\' || p[1] == '$' || p[1] == '`')) {
+                            p++;
+                        }
+                        cs = copy_subst(&p, &text, &quoted, &len, &cap, 2);
+                        if (cs < 0) goto oom_word;
+                        if (cs > 0) continue;
+                        if (word_add(&text, &quoted, &len, &cap, *p, 2) != 0) goto oom_word;
+                        p++;
+                    }
+                    if (*p != '"') {
+                        snprintf(err, errn, "unterminated quote");
+                        free(text);
+                        free(quoted);
+                        lb_toklist_free(out);
+                        return -1;
+                    }
+                    p++;
+                    continue;
+                }
+                if (*p == '\\' && p[1]) {
+                    p++;
+                    if (word_add(&text, &quoted, &len, &cap, *p, 1) != 0) goto oom_word;
+                    p++;
+                    continue;
+                }
+                {
+                    int cs = copy_subst(&p, &text, &quoted, &len, &cap, 0);
+                    if (cs < 0) goto oom_word;
+                    if (cs > 0) continue;
+                }
+                if (word_add(&text, &quoted, &len, &cap, *p, 0) != 0) goto oom_word;
+                p++;
+            }
+            if (!text) {
+                text = calloc(1, 1);
+                quoted = calloc(1, 1);
+                if (!text || !quoted) goto oom_word;
+            }
+            if (push_tok(out, TOK_WORD, text, quoted) != 0) {
+                free(text);
+                free(quoted);
+                goto oom;
+            }
+            if (npend && pending[npend - 1] == out->n - 1) {
+                /* pending stored the index the delimiter word would occupy */
+            }
+            continue;
+oom_word:
+            free(text);
+            free(quoted);
+            goto oom;
+        }
+    }
+    if (npend) {
+        int pi;
+        for (pi = 0; pi < npend; pi++) {
+            int ti = pending[pi];
+            const char *delim;
+            int strip;
+            char *body;
+            size_t bl = 0;
+            if (ti < 0 || ti >= out->n) continue;
+            delim = out->toks[ti].text ? out->toks[ti].text : "";
+            strip = out->toks[ti].kind == TOK_HDOC_STRIP;
+            body = calloc(1, 1);
+            if (!body) goto oom;
+            while (*p) {
+                const char *start = p;
+                size_t n, cn;
+                const char *cmp;
+                char *nb;
+                while (*p && *p != '\n') p++;
+                n = (size_t)(p - start);
+                if (n && start[n - 1] == '\r') n--;
+                cmp = start;
+                cn = n;
+                if (strip) {
+                    while (cn && *cmp == '\t') {
+                        cmp++;
+                        cn--;
+                    }
+                }
+                if (cn == strlen(delim) && memcmp(cmp, delim, cn) == 0) {
+                    if (*p == '\n') p++;
+                    break;
+                }
+                nb = realloc(body, bl + n + 2);
+                if (!nb) {
+                    free(body);
+                    goto oom;
+                }
+                body = nb;
+                memcpy(body + bl, start, n);
+                bl += n;
+                body[bl++] = '\n';
+                body[bl] = 0;
+                if (*p == '\n') p++;
+            }
+            out->toks[ti].extra = body;
+        }
+    }
+    if (push_tok(out, TOK_END, NULL, NULL) != 0) goto oom;
+    (void)read_hdoc_body;
+    return 0;
+oom:
+    snprintf(err, errn, "out of memory");
+    lb_toklist_free(out);
+    return -1;
+}
+
+void lb_toklist_free(lb_toklist_t *list) {
+    int i;
+    if (!list) return;
+    for (i = 0; i < list->n; i++) {
+        free(list->toks[i].text);
+        free(list->toks[i].quoted);
+        free(list->toks[i].extra);
+    }
+    free(list->toks);
+    list->toks = NULL;
+    list->n = 0;
+    list->cap = 0;
+}

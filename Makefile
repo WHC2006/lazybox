@@ -1,0 +1,79 @@
+CC ?= gcc
+AR ?= ar
+CFLAGS ?= -std=c11 -Wall -Wextra -O2 -g
+CPPFLAGS ?=
+INCLUDES = -Iinclude -Isrc -Ivendor/tre-regex
+
+UNAME_S := $(shell uname -s 2>/dev/null)
+POSIX_DEFS = -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
+ifeq ($(UNAME_S),Darwin)
+POSIX_DEFS += -D_DARWIN_C_SOURCE
+endif
+
+CORE = src/path.c src/shell/lexer.c src/shell/parser.c src/shell/expand.c \
+	src/shell/exec.c src/shell/shell.c src/shell/builtin.c src/shell/vars.c \
+	src/applets/registry.c \
+	src/applets/fs_ops.c src/applets/text_ops.c src/applets/sys_ops.c src/applets/getopt.c
+TRE = vendor/tre-regex/regcomp.c vendor/tre-regex/regexec.c \
+	vendor/tre-regex/regerror.c vendor/tre-regex/tre-mem.c
+
+HOST_SRC = $(CORE) src/pal/pal_posix.c $(TRE)
+WIN_SRC = $(CORE) src/pal/pal_win32.c $(TRE)
+
+.PHONY: all windows android clean check
+
+ANDROID_AR ?= $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
+
+all: lazybox liblazybox.a
+
+lazybox: $(HOST_SRC) src/main.c
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c -lpthread
+	@:
+	@# vendor warnings are expected from TRE; keep the link line simple
+
+liblazybox.a: $(HOST_SRC)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(POSIX_DEFS) $(INCLUDES) -c $(HOST_SRC)
+	$(AR) rcs $@ *.o
+	rm -f *.o
+
+windows: lazybox.exe liblazybox-win.a
+
+lazybox.exe: $(WIN_SRC) src/main.c
+	x86_64-w64-mingw32-gcc $(CFLAGS) $(CPPFLAGS) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -w \
+		-o $@ $(WIN_SRC) src/main.c -static
+
+liblazybox-win.a: $(WIN_SRC)
+	@mkdir -p build-win
+	x86_64-w64-mingw32-gcc $(CFLAGS) $(CPPFLAGS) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -c $(WIN_SRC)
+	x86_64-w64-mingw32-ar rcs $@ *.o
+	rm -f *.o
+
+# Newest NDK under the usual SDK locations, then the two environment
+# variables the Android tooling sets. Machine-independent on purpose.
+NDK ?= $(or $(ANDROID_NDK_HOME),$(ANDROID_NDK_ROOT),$(lastword $(sort $(wildcard $(HOME)/android-sdk/ndk/*) $(wildcard $(HOME)/Android/Sdk/ndk/*))))
+ANDROID_CC ?= $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang
+
+android: lazybox-android liblazybox-android.a
+
+lazybox-android: $(HOST_SRC) src/main.c
+	$(ANDROID_CC) $(CFLAGS) $(CPPFLAGS) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c -pthread
+
+liblazybox-android.a: $(HOST_SRC)
+	@mkdir -p build-android
+	$(ANDROID_CC) $(CFLAGS) $(CPPFLAGS) $(POSIX_DEFS) $(INCLUDES) -c $(HOST_SRC)
+	$(ANDROID_AR) rcs $@ *.o
+	rm -f *.o
+
+check: lazybox liblazybox.a
+	sh tests/slice.sh ./lazybox
+	sh tests/stage1.sh ./lazybox
+	sh tests/p1.sh ./lazybox
+	sh tests/p2.sh ./lazybox
+	sh tests/stage2.sh ./lazybox
+	sh tests/embed.sh ./lazybox
+	sh tests/shell.sh ./lazybox
+
+clean:
+	rm -f lazybox lazybox.exe lazybox-android liblazybox.a liblazybox-win.a liblazybox-android.a *.o
+	rm -rf build build-win build-android

@@ -1,0 +1,821 @@
+#include "lb_pal.h"
+
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windows.h>
+
+struct lb_dir {
+    HANDLE h;
+    WIN32_FIND_DATAW fd;
+    int first;
+    int done;
+};
+
+struct lb_thread {
+    HANDLE h;
+    lb_thread_fn fn;
+    void *arg;
+};
+
+static CRITICAL_SECTION spawn_cs;
+static int spawn_cs_ready;
+static __declspec(thread) char errbuf[160];
+static __declspec(thread) int spawn_missing;
+
+static void set_err(const char *msg) {
+    snprintf(errbuf, sizeof(errbuf), "%s", msg ? msg : "error");
+}
+
+const char *lb_last_error(void) {
+    if (!errbuf[0]) return "error";
+    return errbuf;
+}
+
+void lb_pal_init(void) {
+    if (!spawn_cs_ready) {
+        InitializeCriticalSection(&spawn_cs);
+        spawn_cs_ready = 1;
+    }
+}
+
+void lb_pal_set_binary_stdio(void) {
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+}
+
+static wchar_t *utf8_to_wide(const char *s) {
+    int n;
+    wchar_t *w;
+    if (!s) return NULL;
+    n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+    if (n <= 0) return NULL;
+    w = malloc((size_t)n * sizeof(wchar_t));
+    if (!w) return NULL;
+    MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n);
+    return w;
+}
+
+static char *wide_to_utf8(const wchar_t *w) {
+    int n;
+    char *s;
+    if (!w) return NULL;
+    n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    if (n <= 0) return NULL;
+    s = malloc((size_t)n);
+    if (!s) return NULL;
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL);
+    return s;
+}
+
+static void slash_to_backslash(wchar_t *w) {
+    for (; *w; w++)
+        if (*w == L'/') *w = L'\\';
+}
+
+static int wide_path(const char *path, wchar_t **out) {
+    wchar_t *w = utf8_to_wide(path);
+    if (!w) return -1;
+    slash_to_backslash(w);
+    *out = w;
+    return 0;
+}
+
+static int fd_from_handle(HANDLE h, int flags) {
+    int fdflags = _O_BINARY;
+    int fd;
+    if ((flags & 3) == LB_O_RDONLY) fdflags |= _O_RDONLY;
+    fd = _open_osfhandle((intptr_t)h, fdflags);
+    if (fd < 0) {
+        CloseHandle(h);
+        set_err("open handle failed");
+        return -1;
+    }
+    SetHandleInformation((HANDLE)_get_osfhandle(fd), HANDLE_FLAG_INHERIT, 0);
+    return fd;
+}
+
+int lb_open(const char *path, int flags, int mode) {
+    wchar_t *w;
+    DWORD access = 0, disp, attr = FILE_ATTRIBUTE_NORMAL;
+    HANDLE h;
+    int acc = flags & 3;
+    (void)mode;
+    if (wide_path(path, &w) != 0) return -1;
+    if (acc == LB_O_WRONLY) access = GENERIC_WRITE;
+    else if (acc == LB_O_RDWR) access = GENERIC_READ | GENERIC_WRITE;
+    else access = GENERIC_READ;
+    if (flags & LB_O_APPEND) access |= FILE_APPEND_DATA;
+    if (flags & LB_O_CREAT) {
+        if (flags & LB_O_TRUNC) disp = CREATE_ALWAYS;
+        else disp = OPEN_ALWAYS;
+    } else if (flags & LB_O_TRUNC) {
+        disp = TRUNCATE_EXISTING;
+    } else {
+        disp = OPEN_EXISTING;
+    }
+    h = CreateFileW(w, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, disp, attr, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) {
+        set_err("open failed");
+        return -1;
+    }
+    if (flags & LB_O_APPEND) {
+        SetFilePointer(h, 0, NULL, FILE_END);
+    }
+    return fd_from_handle(h, flags);
+}
+
+int lb_read(int fd, void *buf, size_t n) {
+    int r = _read(fd, buf, (unsigned)n);
+    if (r < 0) set_err("read failed");
+    return r;
+}
+
+int lb_write(int fd, const void *buf, size_t n) {
+    int w = _write(fd, buf, (unsigned)n);
+    if (w < 0) set_err("write failed");
+    return w;
+}
+
+int lb_close(int fd) {
+    if (fd < 0) return 0;
+    return _close(fd);
+}
+
+int lb_dup(int fd) {
+    int n = _dup(fd);
+    if (n < 0) set_err("dup failed");
+    else SetHandleInformation((HANDLE)_get_osfhandle(n), HANDLE_FLAG_INHERIT, 0);
+    return n;
+}
+
+static int64_t filetime_to_unix(FILETIME ft) {
+    ULARGE_INTEGER u;
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    if (u.QuadPart < 116444736000000000ULL) return 0;
+    return (int64_t)((u.QuadPart - 116444736000000000ULL) / 10000000ULL);
+}
+
+static void fill_from_attr(DWORD attr, DWORD size_hi, DWORD size_lo, FILETIME mt, int link, lb_stat_t *st) {
+    st->size = ((int64_t)size_hi << 32) | size_lo;
+    st->mtime = filetime_to_unix(mt);
+    st->is_dir = (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    st->is_lnk = link;
+    st->is_reg = !st->is_dir && !link;
+    st->readonly = (attr & FILE_ATTRIBUTE_READONLY) != 0;
+    st->mode = st->is_dir ? LB_S_IFDIR : (link ? LB_S_IFLNK : LB_S_IFREG);
+    st->mode |= st->readonly ? 0444 : 0666;
+    if (st->is_dir) st->mode |= 0111;
+}
+
+static int stat_common(const char *path, lb_stat_t *st, int follow) {
+    wchar_t *w;
+    WIN32_FILE_ATTRIBUTE_DATA ad;
+    DWORD attr;
+    int link = 0;
+    if (wide_path(path, &w) != 0) return -1;
+    attr = GetFileAttributesW(w);
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        free(w);
+        set_err("stat failed");
+        return -1;
+    }
+    if (attr & FILE_ATTRIBUTE_REPARSE_POINT) link = 1;
+    if (!follow && link) {
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(w, &fd);
+        free(w);
+        if (h == INVALID_HANDLE_VALUE) {
+            set_err("stat failed");
+            return -1;
+        }
+        FindClose(h);
+        fill_from_attr(fd.dwFileAttributes, fd.nFileSizeHigh, fd.nFileSizeLow, fd.ftLastWriteTime, 1, st);
+        return 0;
+    }
+    if (follow && link) {
+        HANDLE h = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        BY_HANDLE_FILE_INFORMATION info;
+        free(w);
+        if (h == INVALID_HANDLE_VALUE) {
+            set_err("stat failed");
+            return -1;
+        }
+        if (!GetFileInformationByHandle(h, &info)) {
+            CloseHandle(h);
+            set_err("stat failed");
+            return -1;
+        }
+        CloseHandle(h);
+        fill_from_attr(info.dwFileAttributes, info.nFileSizeHigh, info.nFileSizeLow, info.ftLastWriteTime, 0, st);
+        return 0;
+    }
+    if (!GetFileAttributesExW(w, GetFileExInfoStandard, &ad)) {
+        free(w);
+        set_err("stat failed");
+        return -1;
+    }
+    free(w);
+    fill_from_attr(ad.dwFileAttributes, ad.nFileSizeHigh, ad.nFileSizeLow, ad.ftLastWriteTime, link, st);
+    return 0;
+}
+
+int lb_stat(const char *path, lb_stat_t *st) { return stat_common(path, st, 1); }
+int lb_lstat(const char *path, lb_stat_t *st) { return stat_common(path, st, 0); }
+
+int lb_unlink(const char *path) {
+    wchar_t *w;
+    DWORD attr;
+    int rc;
+    if (wide_path(path, &w) != 0) return -1;
+    attr = GetFileAttributesW(w);
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
+        rc = RemoveDirectoryW(w) ? 0 : -1;
+    else
+        rc = DeleteFileW(w) ? 0 : -1;
+    free(w);
+    if (rc != 0) set_err("unlink failed");
+    return rc;
+}
+
+int lb_rename(const char *from, const char *to) {
+    wchar_t *a, *b;
+    int rc;
+    if (wide_path(from, &a) != 0) return -1;
+    if (wide_path(to, &b) != 0) {
+        free(a);
+        return -1;
+    }
+    rc = MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING) ? 0 : -1;
+    free(a);
+    free(b);
+    if (rc != 0) set_err("rename failed");
+    return rc;
+}
+
+int lb_mkdir(const char *path) {
+    wchar_t *w;
+    int rc;
+    if (wide_path(path, &w) != 0) return -1;
+    rc = CreateDirectoryW(w, NULL) ? 0 : -1;
+    free(w);
+    if (rc != 0) set_err("mkdir failed");
+    return rc;
+}
+
+int lb_rmdir(const char *path) {
+    wchar_t *w;
+    int rc;
+    if (wide_path(path, &w) != 0) return -1;
+    rc = RemoveDirectoryW(w) ? 0 : -1;
+    free(w);
+    if (rc != 0) set_err("rmdir failed");
+    return rc;
+}
+
+int lb_touch(const char *path) {
+    wchar_t *w;
+    HANDLE h;
+    FILETIME ft;
+    DWORD attr;
+    if (wide_path(path, &w) != 0) return -1;
+    attr = GetFileAttributesW(w);
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        h = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                        CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        free(w);
+        if (h == INVALID_HANDLE_VALUE) {
+            set_err("touch failed");
+            return -1;
+        }
+        CloseHandle(h);
+        return 0;
+    }
+    h = CreateFileW(w, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) {
+        set_err("touch failed");
+        return -1;
+    }
+    GetSystemTimeAsFileTime(&ft);
+    if (!SetFileTime(h, NULL, NULL, &ft)) {
+        CloseHandle(h);
+        set_err("touch failed");
+        return -1;
+    }
+    CloseHandle(h);
+    return 0;
+}
+
+lb_dir_t *lb_opendir(const char *path) {
+    lb_dir_t *d;
+    wchar_t *w;
+    size_t len;
+    wchar_t *pat;
+    if (wide_path(path, &w) != 0) return NULL;
+    len = wcslen(w);
+    pat = malloc((len + 3) * sizeof(wchar_t));
+    if (!pat) {
+        free(w);
+        return NULL;
+    }
+    memcpy(pat, w, (len + 1) * sizeof(wchar_t));
+    free(w);
+    if (len && pat[len - 1] != L'\\') {
+        pat[len++] = L'\\';
+        pat[len] = 0;
+    }
+    pat[len++] = L'*';
+    pat[len] = 0;
+    d = calloc(1, sizeof(*d));
+    if (!d) {
+        free(pat);
+        return NULL;
+    }
+    d->h = FindFirstFileW(pat, &d->fd);
+    free(pat);
+    if (d->h == INVALID_HANDLE_VALUE) {
+        set_err("opendir failed");
+        free(d);
+        return NULL;
+    }
+    d->first = 1;
+    return d;
+}
+
+int lb_readdir(lb_dir_t *dir, lb_dirent_t *ent) {
+    if (!dir || !ent || dir->done) return 0;
+    for (;;) {
+        if (!dir->first) {
+            if (!FindNextFileW(dir->h, &dir->fd)) {
+                dir->done = 1;
+                return 0;
+            }
+        }
+        dir->first = 0;
+        if (wcscmp(dir->fd.cFileName, L".") == 0 || wcscmp(dir->fd.cFileName, L"..") == 0) continue;
+        {
+            char *u = wide_to_utf8(dir->fd.cFileName);
+            if (!u) return -1;
+            snprintf(ent->name, sizeof(ent->name), "%s", u);
+            free(u);
+        }
+        return 1;
+    }
+}
+
+int lb_closedir(lb_dir_t *dir) {
+    if (!dir) return 0;
+    if (dir->h != INVALID_HANDLE_VALUE) FindClose(dir->h);
+    free(dir);
+    return 0;
+}
+
+int lb_pipe(int fds[2]) {
+    SECURITY_ATTRIBUTES sa;
+    HANDLE rd, wr;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = NULL;
+    sa.bInheritHandle = FALSE;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) {
+        set_err("pipe failed");
+        return -1;
+    }
+    fds[0] = fd_from_handle(rd, LB_O_RDONLY);
+    fds[1] = fd_from_handle(wr, LB_O_WRONLY);
+    if (fds[0] < 0 || fds[1] < 0) {
+        if (fds[0] >= 0) lb_close(fds[0]);
+        else CloseHandle(wr);
+        return -1;
+    }
+    return 0;
+}
+
+static int has_slash(const char *s) {
+    for (; *s; s++)
+        if (*s == '/' || *s == '\\') return 1;
+    return 0;
+}
+
+static int file_exists_w(const wchar_t *w) {
+    DWORD a = GetFileAttributesW(w);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static int try_exe(const char *base, char *out, size_t n) {
+    wchar_t *w;
+    if (strlen(base) + 5 >= n) return -1;
+    snprintf(out, n, "%s", base);
+    if (wide_path(out, &w) != 0) return -1;
+    if (file_exists_w(w)) {
+        free(w);
+        return 0;
+    }
+    free(w);
+    snprintf(out, n, "%s.exe", base);
+    if (wide_path(out, &w) != 0) return -1;
+    if (file_exists_w(w)) {
+        free(w);
+        return 0;
+    }
+    free(w);
+    return -1;
+}
+
+static int find_exec(const char *name, const char *const *envp, const char *cwd, char *out, size_t n) {
+    const char *path = NULL;
+    int i;
+    if (has_slash(name)) {
+        char tmp[LB_PATH_MAX];
+        if (name[0] == '/' || name[0] == '\\' ||
+            (((name[0] >= 'A' && name[0] <= 'Z') || (name[0] >= 'a' && name[0] <= 'z')) && name[1] == ':')) {
+            snprintf(tmp, sizeof(tmp), "%s", name);
+        } else {
+            snprintf(tmp, sizeof(tmp), "%s/%s", cwd ? cwd : ".", name);
+        }
+        return try_exe(tmp, out, n);
+    }
+    if (envp) {
+        for (i = 0; envp[i]; i++) {
+            if (_strnicmp(envp[i], "PATH=", 5) == 0) {
+                path = envp[i] + 5;
+                break;
+            }
+        }
+    }
+    if (!path) {
+        /* Fall back to the process PATH via a snapshot lookup done by the caller.
+         * Search the current directory first, then PATH from the process. */
+        wchar_t buf[32768];
+        DWORD got = GetEnvironmentVariableW(L"PATH", buf, 32768);
+        if (got > 0 && got < 32768) {
+            char *u = wide_to_utf8(buf);
+            if (u) {
+                const char *p = u;
+                char cand[LB_PATH_MAX];
+                if (cwd) {
+                    snprintf(cand, sizeof(cand), "%s/%s", cwd, name);
+                    if (try_exe(cand, out, n) == 0) {
+                        free(u);
+                        return 0;
+                    }
+                }
+                while (*p) {
+                    const char *sep = strchr(p, ';');
+                    size_t len = sep ? (size_t)(sep - p) : strlen(p);
+                    if (len > 0 && len + 1 + strlen(name) + 5 < sizeof(cand)) {
+                        memcpy(cand, p, len);
+                        cand[len] = '/';
+                        strcpy(cand + len + 1, name);
+                        if (try_exe(cand, out, n) == 0) {
+                            free(u);
+                            return 0;
+                        }
+                    }
+                    if (!sep) break;
+                    p = sep + 1;
+                }
+                free(u);
+            }
+        }
+        return -1;
+    }
+    {
+        const char *p = path;
+        char cand[LB_PATH_MAX];
+        if (cwd) {
+            snprintf(cand, sizeof(cand), "%s/%s", cwd, name);
+            if (try_exe(cand, out, n) == 0) return 0;
+        }
+        while (*p) {
+            const char *sep = strchr(p, ';');
+            size_t len = sep ? (size_t)(sep - p) : strlen(p);
+            if (len > 0 && len + 1 + strlen(name) + 5 < sizeof(cand)) {
+                memcpy(cand, p, len);
+                cand[len] = '/';
+                strcpy(cand + len + 1, name);
+                if (try_exe(cand, out, n) == 0) return 0;
+            }
+            if (!sep) break;
+            p = sep + 1;
+        }
+    }
+    return -1;
+}
+
+static void append_quoted(char *dst, size_t cap, size_t *len, const char *arg) {
+    size_t i;
+    int need = 0;
+    if (!arg[0]) need = 1;
+    for (i = 0; arg[i]; i++) {
+        if (arg[i] == ' ' || arg[i] == '\t' || arg[i] == '"') need = 1;
+    }
+    if (*len + 1 >= cap) return;
+    if (!need) {
+        for (i = 0; arg[i] && *len + 1 < cap; i++) dst[(*len)++] = arg[i];
+        dst[*len] = 0;
+        return;
+    }
+    dst[(*len)++] = '"';
+    for (i = 0; arg[i] && *len + 2 < cap; i++) {
+        if (arg[i] == '"') {
+            dst[(*len)++] = '\\';
+            dst[(*len)++] = '"';
+        } else if (arg[i] == '\\') {
+            size_t bs = 0;
+            while (arg[i] == '\\') {
+                bs++;
+                i++;
+            }
+            if (arg[i] == '"' || arg[i] == 0) {
+                size_t k;
+                for (k = 0; k < bs * 2 && *len + 1 < cap; k++) dst[(*len)++] = '\\';
+                if (arg[i] == '"') {
+                    if (*len + 2 < cap) {
+                        dst[(*len)++] = '\\';
+                        dst[(*len)++] = '"';
+                    }
+                } else {
+                    i--;
+                }
+            } else {
+                size_t k;
+                i--;
+                for (k = 0; k < bs && *len + 1 < cap; k++) dst[(*len)++] = '\\';
+            }
+        } else {
+            dst[(*len)++] = arg[i];
+        }
+    }
+    if (*len + 1 < cap) dst[(*len)++] = '"';
+    dst[*len] = 0;
+}
+
+static HANDLE dup_inherit(int fd) {
+    HANDLE src, dup = NULL;
+    if (fd < 0) return GetStdHandle(STD_INPUT_HANDLE);
+    src = (HANDLE)_get_osfhandle(fd);
+    if (src == INVALID_HANDLE_VALUE) return INVALID_HANDLE_VALUE;
+    if (!DuplicateHandle(GetCurrentProcess(), src, GetCurrentProcess(), &dup, 0, TRUE, DUPLICATE_SAME_ACCESS))
+        return INVALID_HANDLE_VALUE;
+    return dup;
+}
+
+static wchar_t *build_env_block(const char *const *envp) {
+    size_t total = 1;
+    int i;
+    wchar_t *block, *p;
+    if (!envp) return NULL;
+    for (i = 0; envp[i]; i++) {
+        int n = MultiByteToWideChar(CP_UTF8, 0, envp[i], -1, NULL, 0);
+        if (n <= 0) return NULL;
+        total += (size_t)n;
+    }
+    total += 1;
+    block = calloc(total, sizeof(wchar_t));
+    if (!block) return NULL;
+    p = block;
+    for (i = 0; envp[i]; i++) {
+        int n = MultiByteToWideChar(CP_UTF8, 0, envp[i], -1, p, (int)(total - (size_t)(p - block)));
+        if (n <= 0) {
+            free(block);
+            return NULL;
+        }
+        p += n;
+    }
+    *p = 0;
+    return block;
+}
+
+int lb_spawn_not_found(void) { return spawn_missing; }
+
+int lb_spawn(const lb_spawn_opts_t *opts, lb_proc_t *out_proc) {
+    char exe[LB_PATH_MAX];
+    char cmdline[32768];
+    size_t clen = 0;
+    int i;
+    int in_fd, out_fd, err_fd;
+    HANDLE hin, hout, herr;
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    wchar_t *wcmd, *wexe, *wcwd = NULL, *wenv = NULL;
+    BOOL ok;
+    spawn_missing = 0;
+    if (!opts || !opts->argv || !opts->argv[0] || !out_proc) return -1;
+    if (!spawn_cs_ready) lb_pal_init();
+    if (find_exec(opts->argv[0], opts->envp, opts->cwd, exe, sizeof(exe)) != 0) {
+        spawn_missing = 1;
+        set_err("not found");
+        return -1;
+    }
+    cmdline[0] = 0;
+    for (i = 0; opts->argv[i]; i++) {
+        if (i) {
+            if (clen + 1 < sizeof(cmdline)) cmdline[clen++] = ' ';
+            cmdline[clen] = 0;
+        }
+        append_quoted(cmdline, sizeof(cmdline), &clen, opts->argv[i]);
+    }
+    in_fd = opts->fd_in >= 0 ? opts->fd_in : opts->inherit_in;
+    out_fd = opts->fd_out >= 0 ? opts->fd_out : opts->inherit_out;
+    err_fd = opts->fd_err >= 0 ? opts->fd_err : opts->inherit_err;
+    hin = dup_inherit(in_fd);
+    hout = dup_inherit(out_fd);
+    herr = dup_inherit(err_fd);
+    if (hin == INVALID_HANDLE_VALUE || hout == INVALID_HANDLE_VALUE || herr == INVALID_HANDLE_VALUE) {
+        set_err("dup handle failed");
+        return -1;
+    }
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = hin;
+    si.hStdOutput = hout;
+    si.hStdError = herr;
+    wcmd = utf8_to_wide(cmdline);
+    wexe = utf8_to_wide(exe);
+    if (wexe) slash_to_backslash(wexe);
+    if (opts->cwd) {
+        wcwd = utf8_to_wide(opts->cwd);
+        if (wcwd) slash_to_backslash(wcwd);
+    }
+    if (opts->envp) wenv = build_env_block(opts->envp);
+    EnterCriticalSection(&spawn_cs);
+    ok = CreateProcessW(wexe, wcmd, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+                        wenv, wcwd, &si, &pi);
+    LeaveCriticalSection(&spawn_cs);
+    CloseHandle(hin);
+    CloseHandle(hout);
+    CloseHandle(herr);
+    free(wcmd);
+    free(wexe);
+    free(wcwd);
+    free(wenv);
+    if (!ok) {
+        set_err("spawn failed");
+        return -1;
+    }
+    CloseHandle(pi.hThread);
+    out_proc->handle = (intptr_t)pi.hProcess;
+    out_proc->id = (int)pi.dwProcessId;
+    return 0;
+}
+
+int lb_wait(lb_proc_t *proc, int *status) {
+    DWORD code = 1;
+    HANDLE h;
+    if (!proc) return -1;
+    h = (HANDLE)proc->handle;
+    WaitForSingleObject(h, INFINITE);
+    GetExitCodeProcess(h, &code);
+    CloseHandle(h);
+    proc->handle = 0;
+    if (status) *status = (int)code;
+    return 0;
+}
+
+int lb_wait_pid(lb_proc_t *proc, int *status, int nohang) {
+    DWORD code = 1;
+    HANDLE h;
+    DWORD wr;
+    if (!proc || !proc->handle) return -1;
+    h = (HANDLE)proc->handle;
+    wr = WaitForSingleObject(h, nohang ? 0 : INFINITE);
+    if (wr == WAIT_TIMEOUT) return 0;
+    if (wr != WAIT_OBJECT_0) return -1;
+    GetExitCodeProcess(h, &code);
+    CloseHandle(h);
+    proc->handle = 0;
+    if (status) *status = (int)code;
+    return 1;
+}
+
+int lb_isatty(int fd) { return _isatty(fd); }
+int lb_getpid(void) { return (int)GetCurrentProcessId(); }
+
+static int win_umask = 0;
+
+int lb_umask(int mask, int set) {
+    int prev = win_umask;
+    if (set) win_umask = mask;
+    return prev;
+}
+
+int lb_setpgid(int pid, int pgid) {
+    (void)pid;
+    (void)pgid;
+    return 0;
+}
+int lb_tcgetpgrp(int fd) {
+    (void)fd;
+    return 0;
+}
+int lb_tcsetpgrp(int fd, int pgrp) {
+    (void)fd;
+    (void)pgrp;
+    return 0;
+}
+int lb_kill(int pid, int sig) {
+    HANDLE h;
+    (void)sig;
+    h = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
+    if (!h) return -1;
+    TerminateProcess(h, 1);
+    CloseHandle(h);
+    return 0;
+}
+int lb_kill_group(int pid, int sig) { return lb_kill(pid, sig); }
+
+int lb_getcwd(char *buf, size_t n) {
+    wchar_t w[LB_PATH_MAX];
+    char *u;
+    size_t i;
+    DWORD got = GetCurrentDirectoryW(LB_PATH_MAX, w);
+    if (got == 0 || got >= LB_PATH_MAX) {
+        set_err("getcwd failed");
+        return -1;
+    }
+    u = wide_to_utf8(w);
+    if (!u) return -1;
+    if (strlen(u) + 1 > n) {
+        free(u);
+        return -1;
+    }
+    memcpy(buf, u, strlen(u) + 1);
+    free(u);
+    for (i = 0; buf[i]; i++)
+        if (buf[i] == '\\') buf[i] = '/';
+    return 0;
+}
+
+char **lb_env_snapshot(void) {
+    wchar_t *block = GetEnvironmentStringsW();
+    wchar_t *p;
+    int n = 0, i = 0;
+    char **out;
+    if (!block) return NULL;
+    for (p = block; *p; p += wcslen(p) + 1) n++;
+    out = calloc((size_t)n + 1, sizeof(char *));
+    if (!out) {
+        FreeEnvironmentStringsW(block);
+        return NULL;
+    }
+    for (p = block; *p; p += wcslen(p) + 1) {
+        out[i] = wide_to_utf8(p);
+        if (!out[i]) {
+            lb_env_free(out);
+            FreeEnvironmentStringsW(block);
+            return NULL;
+        }
+        i++;
+    }
+    FreeEnvironmentStringsW(block);
+    return out;
+}
+
+void lb_env_free(char **env) {
+    int i;
+    if (!env) return;
+    for (i = 0; env[i]; i++) free(env[i]);
+    free(env);
+}
+
+static unsigned __stdcall thread_tramp(void *arg) {
+    lb_thread_t *t = arg;
+    t->fn(t->arg);
+    return 0;
+}
+
+int lb_thread_create(lb_thread_t **out, lb_thread_fn fn, void *arg) {
+    lb_thread_t *t = calloc(1, sizeof(*t));
+    uintptr_t h;
+    if (!t) return -1;
+    t->fn = fn;
+    t->arg = arg;
+    h = _beginthreadex(NULL, 0, thread_tramp, t, 0, NULL);
+    if (!h) {
+        free(t);
+        set_err("thread create failed");
+        return -1;
+    }
+    t->h = (HANDLE)h;
+    *out = t;
+    return 0;
+}
+
+int lb_thread_join(lb_thread_t *thread) {
+    if (!thread) return 0;
+    WaitForSingleObject(thread->h, INFINITE);
+    CloseHandle(thread->h);
+    free(thread);
+    return 0;
+}

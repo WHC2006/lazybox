@@ -1,0 +1,162 @@
+#ifndef LB_INTERNAL_H
+#define LB_INTERNAL_H
+
+#include "lb_pal.h"
+#include "lazybox.h"
+
+#include <stddef.h>
+
+typedef struct {
+    char *name;
+    char *value;
+    int exported;
+    int readonly;
+} lb_var_t;
+
+typedef struct {
+    int id;
+    int pid;
+    int status;
+    int done;
+    int running;
+    lb_proc_t proc;
+    int has_proc;
+    void *thread;
+    char *cmd;
+} lb_job_t;
+
+typedef struct {
+    char cwd[LB_PATH_MAX];
+    lb_var_t *vars;
+    int var_n;
+    int var_cap;
+    int last_status;
+    int exit_requested;
+    int exit_code;
+    int fd_in;
+    int fd_out;
+    int fd_err;
+    char *arg0;
+    char **args;
+    int nargs;
+    void *funcs;
+    int func_n;
+    int func_cap;
+    int errexit;
+    int nounset;
+    int loop_depth;
+    int break_n;
+    int cont_n;
+    int returning;
+    int return_code;
+    int in_func;
+    int expand_error;
+    int last_bg;
+    lb_job_t *jobs;
+    int job_n;
+    int job_cap;
+    int job_seq;
+    void *aliases;
+    int alias_n;
+    char *trap_exit;
+    char *trap_int;
+    char *trap_term;
+    int getopts_optind;
+    int getopts_sub;
+    int interactive;
+    int in_cond;
+    int keep_fds;
+} lb_ctx_t;
+
+int lb_pos_count(const lb_ctx_t *ctx);
+const char *lb_pos_get(const lb_ctx_t *ctx, int idx);
+void lb_pos_set(lb_ctx_t *ctx, int argc, char **argv, int start);
+void lb_pos_clear(lb_ctx_t *ctx);
+void lb_jobs_free(lb_ctx_t *ctx);
+void lb_alias_free(lb_ctx_t *ctx);
+int lb_var_readonly(lb_ctx_t *ctx, const char *name);
+int lb_var_is_readonly(lb_ctx_t *ctx, const char *name);
+int lb_sh_run_stdin(lb_ctx_t *ctx);
+const char *lb_alias_get(lb_ctx_t *ctx, const char *name);
+
+void lb_funcs_free(lb_ctx_t *ctx);
+int lb_func_call(lb_ctx_t *ctx, int argc, char **argv);
+int lb_func_has(lb_ctx_t *ctx, const char *name);
+
+typedef int (*lb_applet_fn)(lb_ctx_t *ctx, int argc, char **argv);
+
+typedef struct {
+    const char *name;
+    lb_applet_fn fn;
+} lb_applet_ent_t;
+
+const lb_applet_ent_t *lb_applet_lookup(const char *name);
+int lb_applet_count(void);
+const char *lb_applet_name(int index);
+
+int lb_path_resolve(const lb_ctx_t *ctx, const char *in, char *out, size_t n);
+int lb_path_join(const char *dir, const char *name, char *out, size_t n);
+int lb_path_normalize(const char *in, char *out, size_t n);
+int lb_ctx_env_get(const lb_ctx_t *ctx, const char *key, const char **val);
+
+int lb_var_set(lb_ctx_t *ctx, const char *name, const char *value, int export_mode);
+int lb_var_unset(lb_ctx_t *ctx, const char *name);
+int lb_var_export(lb_ctx_t *ctx, const char *name);
+char **lb_env_for_child(lb_ctx_t *ctx, char **prefix, int nprefix);
+void lb_env_list_free(char **env);
+void lb_vars_free(lb_ctx_t *ctx);
+int lb_vars_load(lb_ctx_t *ctx);
+
+typedef struct {
+    int argc;
+    char **argv;
+    const char *opts;
+    int optind;
+    int optopt;
+    char *optarg;
+    int optpos;
+} lb_getopt_t;
+
+void lb_getopt_init(lb_getopt_t *g, int argc, char **argv, const char *opts);
+int lb_getopt_next(lb_getopt_t *g);
+
+int lb_applet_echo(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_cat(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_ls(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_grep(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_mkdir(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_touch(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_cp(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_mv(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_rm(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_head(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_tail(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_wc(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_sed(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_find(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_xargs(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_sort(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_uniq(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_cut(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_tr(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_env(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_which(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_dirname(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_basename(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_sha256sum(lb_ctx_t *ctx, int argc, char **argv);
+int lb_exec_argv(lb_ctx_t *ctx, int argc, char **argv);
+
+int lb_write_all(int fd, const void *buf, size_t n);
+int lb_puts_fd(int fd, const char *s);
+
+int lb_builtin_lookup(const char *name);
+int lb_builtin_run(lb_ctx_t *ctx, int argc, char **argv);
+
+/* Parse and execute one command line. Returns the shell status. */
+int lb_sh_exec_line(lb_ctx_t *ctx, const char *line);
+int lb_sh_exec_script(lb_ctx_t *ctx, const char *text);
+int lb_sh_run_file(lb_ctx_t *ctx, const char *path);
+int lb_shell_run_file(lb_shell_t *sh, const char *path, int *exit_code);
+int lb_shell_run_argv(lb_shell_t *sh, int argc, char **argv, int *exit_code);
+
+#endif
