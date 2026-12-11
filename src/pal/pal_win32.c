@@ -1258,3 +1258,53 @@ void lb_sleep_us(unsigned us) {
 int lb_fallocate(const char *path, long long size) {
     return lb_truncate(path, size);
 }
+
+static DWORD term_saved_in;
+static DWORD term_saved_out;
+static HANDLE term_saved_hin;
+static HANDLE term_saved_hout;
+static int term_have_saved;
+
+int lb_term_save(int fd) {
+    HANDLE h = (HANDLE)_get_osfhandle(fd);
+    HANDLE hout = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode;
+    term_have_saved = 0;
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (!GetConsoleMode(h, &mode)) return 0;
+    term_saved_in = mode;
+    term_saved_hin = h;
+    term_saved_hout = hout;
+    if (hout && hout != INVALID_HANDLE_VALUE && GetConsoleMode(hout, &mode))
+        term_saved_out = mode;
+    else
+        term_saved_out = 0;
+    term_have_saved = 1;
+    return 0;
+}
+
+int lb_term_raw(int fd) {
+    HANDLE h = (HANDLE)_get_osfhandle(fd);
+    HANDLE hout = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode;
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (!GetConsoleMode(h, &mode)) return 0;
+    mode &= ~(DWORD)(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT);
+    mode |= ENABLE_VIRTUAL_TERMINAL_INPUT;
+    SetConsoleMode(h, mode);
+    if (hout && hout != INVALID_HANDLE_VALUE && GetConsoleMode(hout, &mode)) {
+        mode |= ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+        SetConsoleMode(hout, mode);
+    }
+    return 0;
+}
+
+int lb_term_restore(int fd) {
+    (void)fd;
+    if (!term_have_saved) return 0;
+    if (term_saved_hin) SetConsoleMode(term_saved_hin, term_saved_in);
+    if (term_saved_hout && term_saved_hout != INVALID_HANDLE_VALUE && term_saved_out)
+        SetConsoleMode(term_saved_hout, term_saved_out);
+    term_have_saved = 0;
+    return 0;
+}

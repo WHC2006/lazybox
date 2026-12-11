@@ -188,6 +188,9 @@ int lb_hostid(char *buf, size_t n);
 int lb_arch(char *buf, size_t n);
 void lb_sleep_us(unsigned us);
 int lb_fallocate(const char *path, long long size);
+int lb_term_save(int fd);
+int lb_term_raw(int fd);
+int lb_term_restore(int fd);
 
 #ifdef __cplusplus
 }

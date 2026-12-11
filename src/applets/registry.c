@@ -167,6 +167,10 @@ static const lb_applet_ent_t applets[] = {
     {"dpkg", lb_applet_dpkg},
     {"fallocate", lb_applet_fallocate},
     {"shred", lb_applet_shred},
+    {"more", lb_applet_more},
+    {"less", lb_applet_less},
+    {"ed", lb_applet_ed},
+    {"vi", lb_applet_vi},
 };
 
 const lb_applet_ent_t *lb_applet_lookup(const char *name) {

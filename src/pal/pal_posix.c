@@ -1839,6 +1839,49 @@ int lb_fallocate(const char *path, long long size) {
     return 0;
 }
 
+static struct termios term_saved;
+static int term_saved_fd = -1;
+static int term_have_saved;
+
+int lb_term_save(int fd) {
+    if (!isatty(fd)) return 0;
+    if (tcgetattr(fd, &term_saved) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    term_saved_fd = fd;
+    term_have_saved = 1;
+    return 0;
+}
+
+int lb_term_raw(int fd) {
+    struct termios t;
+    if (!isatty(fd)) return 0;
+    if (tcgetattr(fd, &t) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    cfmakeraw(&t);
+    t.c_cc[VMIN] = 1;
+    t.c_cc[VTIME] = 0;
+    if (tcsetattr(fd, TCSANOW, &t) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+int lb_term_restore(int fd) {
+    if (!term_have_saved) return 0;
+    if (!isatty(fd) && fd != term_saved_fd) return 0;
+    if (tcsetattr(term_saved_fd >= 0 ? term_saved_fd : fd, TCSANOW, &term_saved) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    term_have_saved = 0;
+    return 0;
+}
+
 int lb_wait_any(int *pid, int *status) {
     int st = 0;
     pid_t p;
