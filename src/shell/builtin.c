@@ -210,38 +210,192 @@ static void set_arg0(lb_ctx_t *ctx, const char *s) {
     ctx->arg0 = dup_s(s ? s : "sh");
 }
 
+typedef struct lb_local_ent {
+    char *name;
+    char *value;
+    int existed;
+    int depth;
+    struct lb_local_ent *next;
+} lb_local_ent_t;
+
+void lb_local_leave(lb_ctx_t *ctx, int depth) {
+    lb_local_ent_t *e = ctx->locals;
+    lb_local_ent_t *keep = NULL;
+    while (e) {
+        lb_local_ent_t *next = e->next;
+        if (e->depth == depth) {
+            if (e->existed) lb_var_set(ctx, e->name, e->value ? e->value : "", 0);
+            else lb_var_unset(ctx, e->name);
+            free(e->name);
+            free(e->value);
+            free(e);
+        } else {
+            e->next = keep;
+            keep = e;
+        }
+        e = next;
+    }
+    ctx->locals = keep;
+}
+
+static int bi_local(lb_ctx_t *ctx, int argc, char **argv) {
+    int i;
+    if (!ctx->in_func) {
+        lb_puts_fd(ctx->fd_err, "local: not in a function\n");
+        return 1;
+    }
+    for (i = 1; i < argc; i++) {
+        char name[128];
+        const char *eq = strchr(argv[i], '=');
+        const char *old = NULL;
+        lb_local_ent_t *e = calloc(1, sizeof(*e));
+        size_t n;
+        int j, existed = 0;
+        if (!e) return 1;
+        n = eq ? (size_t)(eq - argv[i]) : strlen(argv[i]);
+        if (n >= sizeof(name)) n = sizeof(name) - 1;
+        memcpy(name, argv[i], n);
+        name[n] = 0;
+        for (j = 0; j < ctx->var_n; j++) {
+            if (strcmp(ctx->vars[j].name, name) == 0) {
+                existed = 1;
+                old = ctx->vars[j].value;
+                break;
+            }
+        }
+        e->name = malloc(strlen(name) + 1);
+        if (e->name) strcpy(e->name, name);
+        e->existed = existed;
+        if (existed && old) {
+            e->value = malloc(strlen(old) + 1);
+            if (e->value) strcpy(e->value, old);
+        }
+        e->depth = ctx->in_func;
+        e->next = ctx->locals;
+        ctx->locals = e;
+        lb_var_set(ctx, name, eq ? eq + 1 : "", 0);
+    }
+    return 0;
+}
+
+static int bi_type(lb_ctx_t *ctx, int argc, char **argv) {
+    int i, rc = 0;
+    for (i = 1; i < argc; i++) {
+        char line[LB_PATH_MAX + 64];
+        if (lb_builtin_lookup(argv[i])) {
+            snprintf(line, sizeof(line), "%s is a builtin\n", argv[i]);
+        } else if (lb_func_has(ctx, argv[i])) {
+            snprintf(line, sizeof(line), "%s is a function\n", argv[i]);
+        } else if (lb_applet_lookup(argv[i])) {
+            snprintf(line, sizeof(line), "%s is an applet\n", argv[i]);
+        } else {
+            const char *path = NULL;
+            const char *p;
+            int found = 0;
+            char cand[LB_PATH_MAX];
+            lb_ctx_env_get(ctx, "PATH", &path);
+            if (!path) path = "/usr/bin:/bin";
+            p = path;
+            while (*p) {
+                const char *end = p;
+                size_t len;
+                lb_stat_t st;
+                while (*end && *end != ':' && *end != ';') end++;
+                len = (size_t)(end - p);
+                if (len > 0 && len + 1 + strlen(argv[i]) + 1 < sizeof(cand)) {
+                    memcpy(cand, p, len);
+                    cand[len] = '/';
+                    strcpy(cand + len + 1, argv[i]);
+                    if (lb_stat(cand, &st) == 0) {
+                        found = 1;
+                        break;
+                    }
+                }
+                if (!*end) break;
+                p = end + 1;
+            }
+            if (!found) {
+                rc = 1;
+                continue;
+            }
+            snprintf(line, sizeof(line), "%s is %s\n", argv[i], cand);
+        }
+        lb_puts_fd(ctx->fd_out, line);
+    }
+    return rc;
+}
+
+static int bi_hash(lb_ctx_t *ctx, int argc, char **argv) {
+    (void)ctx;
+    (void)argc;
+    (void)argv;
+    return 0;
+}
+
+static void run_login_files(lb_ctx_t *ctx) {
+    lb_stat_t st;
+    const char *home = NULL;
+    char path[LB_PATH_MAX];
+    if (lb_stat("/etc/profile", &st) == 0) lb_sh_run_file(ctx, "/etc/profile");
+    if (lb_ctx_env_get(ctx, "HOME", &home) == 0 && home && home[0]) {
+        snprintf(path, sizeof(path), "%s/.profile", home);
+        if (lb_stat(path, &st) == 0) lb_sh_run_file(ctx, path);
+    }
+}
+
 static int bi_sh(lb_ctx_t *ctx, int argc, char **argv) {
     int saved_req = ctx->exit_requested;
     int saved_code = ctx->exit_code;
     char *saved0 = ctx->arg0;
     char **saved_args = ctx->args;
     int saved_nargs = ctx->nargs;
+    int saved_err = ctx->errexit;
+    int saved_nounset = ctx->nounset;
     int rc;
+    int argi = 1;
+    int login = 0;
     ctx->exit_requested = 0;
     ctx->arg0 = NULL;
     ctx->args = NULL;
     ctx->nargs = 0;
-    if (argc >= 2 && strcmp(argv[1], "-c") == 0) {
-        if (argc < 3) {
+    while (argi < argc && argv[argi][0] == '-' && argv[argi][1] &&
+           strcmp(argv[argi], "-c") != 0 && strcmp(argv[argi], "-s") != 0) {
+        const char *p = argv[argi] + 1;
+        int known = 1;
+        for (; *p; p++) {
+            if (*p == 'e') ctx->errexit = 1;
+            else if (*p == 'u') ctx->nounset = 1;
+            else if (*p == 'i') ctx->interactive = 1;
+            else if (*p == 'l') login = 1;
+            else known = 0;
+        }
+        if (!known) break;
+        argi++;
+    }
+    if (login) run_login_files(ctx);
+    if (argi < argc && strcmp(argv[argi], "-c") == 0) {
+        if (argi + 1 >= argc) {
             lb_puts_fd(ctx->fd_err, "lazybox: sh -c needs a command\n");
             rc = 2;
         } else {
-            set_arg0(ctx, argc >= 4 ? argv[3] : "sh");
-            if (argc >= 5) lb_pos_set(ctx, argc, argv, 4);
-            rc = lb_sh_exec_script(ctx, argv[2]);
+            set_arg0(ctx, argi + 2 < argc ? argv[argi + 2] : "sh");
+            if (argi + 3 < argc) lb_pos_set(ctx, argc, argv, argi + 3);
+            rc = lb_sh_exec_script(ctx, argv[argi + 1]);
         }
-    } else if (argc >= 2 && strcmp(argv[1], "-s") == 0) {
+    } else if (argi < argc && strcmp(argv[argi], "-s") == 0) {
         set_arg0(ctx, "sh");
-        if (argc >= 3) lb_pos_set(ctx, argc, argv, 2);
+        if (argi + 1 < argc) lb_pos_set(ctx, argc, argv, argi + 1);
         rc = lb_sh_run_stdin(ctx);
-    } else if (argc >= 2 && argv[1][0] != '-') {
-        set_arg0(ctx, argv[1]);
-        if (argc >= 3) lb_pos_set(ctx, argc, argv, 2);
-        rc = lb_sh_run_file(ctx, argv[1]);
+    } else if (argi < argc && argv[argi][0] != '-') {
+        set_arg0(ctx, argv[argi]);
+        if (argi + 1 < argc) lb_pos_set(ctx, argc, argv, argi + 1);
+        rc = lb_sh_run_file(ctx, argv[argi]);
     } else {
         set_arg0(ctx, "sh");
         rc = lb_sh_run_stdin(ctx);
     }
+    ctx->errexit = saved_err;
+    ctx->nounset = saved_nounset;
     if (ctx->exit_requested) rc = ctx->exit_code;
     if (ctx->trap_exit && ctx->trap_exit[0]) {
         int req = ctx->exit_requested;
@@ -744,7 +898,7 @@ int lb_builtin_lookup(const char *name) {
         "cd", "pwd", "export", "unset", "true", "false", "test", "[", "sh", "exit",
         "break", "continue", "return", "shift", "set", ".", "eval", "exec", "read",
         "readonly", "wait", "trap", "umask", "getopts", "command", "alias", "unalias",
-        "jobs", "fg", "bg", NULL
+        "jobs", "fg", "bg", "local", "source", "type", "hash", NULL
     };
     int i;
     if (!name) return 0;
@@ -771,7 +925,10 @@ int lb_builtin_run(lb_ctx_t *ctx, int argc, char **argv) {
     if (strcmp(n, "return") == 0) return bi_return(ctx, argc, argv);
     if (strcmp(n, "shift") == 0) return bi_shift(ctx, argc, argv);
     if (strcmp(n, "set") == 0) return bi_set(ctx, argc, argv);
-    if (strcmp(n, ".") == 0) return bi_dot(ctx, argc, argv);
+    if (strcmp(n, ".") == 0 || strcmp(n, "source") == 0) return bi_dot(ctx, argc, argv);
+    if (strcmp(n, "local") == 0) return bi_local(ctx, argc, argv);
+    if (strcmp(n, "type") == 0) return bi_type(ctx, argc, argv);
+    if (strcmp(n, "hash") == 0) return bi_hash(ctx, argc, argv);
     if (strcmp(n, "eval") == 0) return bi_eval(ctx, argc, argv);
     if (strcmp(n, "exec") == 0) return bi_exec(ctx, argc, argv);
     if (strcmp(n, "read") == 0) return bi_read(ctx, argc, argv);

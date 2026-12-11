@@ -563,6 +563,7 @@ int lb_func_call(lb_ctx_t *ctx, int argc, char **argv) {
         rc = ctx->return_code;
         ctx->returning = 0;
     }
+    lb_local_leave(ctx, saved_in + 1);
     ctx->in_func = saved_in;
     lb_pos_clear(ctx);
     ctx->args = saved;

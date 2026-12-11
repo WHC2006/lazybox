@@ -472,12 +472,17 @@ int lb_thread_join(lb_thread_t *thread) {
 #include <ifaddrs.h>
 #include <netdb.h>
 #include <fcntl.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#include <syslog.h>
 #ifdef __linux__
 #include <sys/mount.h>
 #include <sys/syscall.h>
 #include <sys/klog.h>
 #include <sys/reboot.h>
 #include <linux/loop.h>
+#include <linux/rtc.h>
+#include <net/route.h>
 #endif
 
 int lb_chmod(const char *path, unsigned mode) {
@@ -1314,6 +1319,425 @@ int lb_ttyname(int fd, char *buf, size_t n) {
         return -1;
     }
     snprintf(buf, n, "%s", name);
+    return 0;
+}
+
+int lb_stty_show(int fd, char *buf, size_t n) {
+    struct termios t;
+    if (tcgetattr(fd, &t) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    snprintf(buf, n, "iflag=%lx oflag=%lx cflag=%lx lflag=%lx echo=%d\n",
+             (unsigned long)t.c_iflag, (unsigned long)t.c_oflag, (unsigned long)t.c_cflag,
+             (unsigned long)t.c_lflag, (t.c_lflag & ECHO) ? 1 : 0);
+    return 0;
+}
+
+int lb_stty_set(int fd, const char *op) {
+    struct termios t;
+    if (tcgetattr(fd, &t) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (strcmp(op, "sane") == 0) {
+        t.c_iflag |= ICRNL | IXON;
+        t.c_oflag |= OPOST;
+        t.c_lflag |= ECHO | ICANON | ISIG | IEXTEN;
+    } else if (strcmp(op, "raw") == 0) {
+        cfmakeraw(&t);
+    } else if (strcmp(op, "-echo") == 0) {
+        t.c_lflag &= ~(tcflag_t)ECHO;
+    } else if (strcmp(op, "echo") == 0) {
+        t.c_lflag |= ECHO;
+    } else {
+        set_err("unknown stty operand");
+        return -1;
+    }
+    if (tcsetattr(fd, TCSANOW, &t) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+int lb_term_size(int fd, int *rows, int *cols) {
+    struct winsize ws;
+    if (ioctl(fd, TIOCGWINSZ, &ws) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (rows) *rows = ws.ws_row;
+    if (cols) *cols = ws.ws_col;
+    return 0;
+}
+
+int lb_setsid(void) {
+    if (setsid() < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+int lb_ctty_attach(void) {
+    int fd = open("/dev/console", O_RDWR | O_CLOEXEC);
+    if (fd < 0) fd = open("/dev/tty", O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (fd != 0) {
+        dup2(fd, 0);
+        close(fd);
+    }
+    return 0;
+}
+
+int lb_groups(char *buf, size_t n) {
+    gid_t list[64];
+    int count, i;
+    size_t used = 0;
+    if (!buf || n == 0) return -1;
+    buf[0] = 0;
+    count = getgroups(64, list);
+    if (count < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    for (i = 0; i < count; i++) {
+        struct group *gr = getgrgid(list[i]);
+        char item[64];
+        if (gr && gr->gr_name) snprintf(item, sizeof(item), "%s", gr->gr_name);
+        else snprintf(item, sizeof(item), "%u", (unsigned)list[i]);
+        if (used && used + 1 < n) buf[used++] = ' ';
+        if (used + strlen(item) + 1 >= n) break;
+        memcpy(buf + used, item, strlen(item) + 1);
+        used += strlen(item);
+    }
+    if (used + 1 < n) {
+        buf[used++] = '\n';
+        buf[used] = 0;
+    }
+    return 0;
+}
+
+int lb_ignore_hup(void) {
+    signal(SIGHUP, SIG_IGN);
+    return 0;
+}
+
+int lb_nice(int inc) {
+    errno = 0;
+    if (nice(inc) == -1 && errno != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+int lb_lsmod(char *buf, size_t n) {
+    FILE *f = fopen("/proc/modules", "r");
+    size_t got;
+    if (!f) {
+        set_err("cannot list modules");
+        return -1;
+    }
+    got = fread(buf, 1, n ? n - 1 : 0, f);
+    fclose(f);
+    buf[got] = 0;
+    return 0;
+}
+
+int lb_set_epoch(long long epoch) {
+    struct timespec ts;
+    ts.tv_sec = (time_t)epoch;
+    ts.tv_nsec = 0;
+    if (clock_settime(CLOCK_REALTIME, &ts) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+int lb_hwclock(int op, char *buf, size_t n) {
+#ifdef __linux__
+    int fd = open("/dev/rtc0", O_RDONLY | O_CLOEXEC);
+    struct rtc_time rt;
+    if (fd < 0) fd = open("/dev/rtc", O_RDONLY | O_CLOEXEC);
+    if (op == 1) {
+        /* write system time to RTC */
+        time_t now = time(NULL);
+        struct tm *tm = gmtime(&now);
+        if (fd >= 0) close(fd);
+        fd = open("/dev/rtc0", O_RDWR | O_CLOEXEC);
+        if (fd < 0) fd = open("/dev/rtc", O_RDWR | O_CLOEXEC);
+        if (fd < 0 || !tm) {
+            if (fd >= 0) close(fd);
+            set_err("cannot open rtc");
+            return -1;
+        }
+        memset(&rt, 0, sizeof(rt));
+        rt.tm_sec = tm->tm_sec;
+        rt.tm_min = tm->tm_min;
+        rt.tm_hour = tm->tm_hour;
+        rt.tm_mday = tm->tm_mday;
+        rt.tm_mon = tm->tm_mon;
+        rt.tm_year = tm->tm_year;
+        if (ioctl(fd, RTC_SET_TIME, &rt) != 0) {
+            close(fd);
+            set_err(strerror(errno));
+            return -1;
+        }
+        close(fd);
+        return 0;
+    }
+    if (fd < 0) {
+        set_err("cannot open rtc");
+        return -1;
+    }
+    if (ioctl(fd, RTC_RD_TIME, &rt) != 0) {
+        close(fd);
+        set_err(strerror(errno));
+        return -1;
+    }
+    close(fd);
+    if (op == 2) {
+        struct tm tm;
+        time_t t;
+        memset(&tm, 0, sizeof(tm));
+        tm.tm_sec = rt.tm_sec;
+        tm.tm_min = rt.tm_min;
+        tm.tm_hour = rt.tm_hour;
+        tm.tm_mday = rt.tm_mday;
+        tm.tm_mon = rt.tm_mon;
+        tm.tm_year = rt.tm_year;
+        t = timegm(&tm);
+        return lb_set_epoch((long long)t);
+    }
+    if (buf && n) {
+        snprintf(buf, n, "%04d-%02d-%02d %02d:%02d:%02d\n",
+                 rt.tm_year + 1900, rt.tm_mon + 1, rt.tm_mday, rt.tm_hour, rt.tm_min, rt.tm_sec);
+    }
+    return 0;
+#else
+    (void)op; (void)buf; (void)n;
+    set_err("not supported");
+    return -1;
+#endif
+}
+
+int lb_syslog(const char *msg) {
+    syslog(LOG_INFO, "%s", msg ? msg : "");
+    return 0;
+}
+
+int lb_route_add(const char *dest, const char *gw, const char *dev) {
+#ifdef __linux__
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    struct rtentry rt;
+    struct sockaddr_in *a;
+    if (fd < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    memset(&rt, 0, sizeof(rt));
+    a = (struct sockaddr_in *)&rt.rt_dst;
+    a->sin_family = AF_INET;
+    if (!dest || strcmp(dest, "default") == 0 || strcmp(dest, "0.0.0.0") == 0) a->sin_addr.s_addr = 0;
+    else inet_pton(AF_INET, dest, &a->sin_addr);
+    a = (struct sockaddr_in *)&rt.rt_genmask;
+    a->sin_family = AF_INET;
+    a->sin_addr.s_addr = 0;
+    if (gw && gw[0]) {
+        a = (struct sockaddr_in *)&rt.rt_gateway;
+        a->sin_family = AF_INET;
+        inet_pton(AF_INET, gw, &a->sin_addr);
+        rt.rt_flags = RTF_UP | RTF_GATEWAY;
+    } else {
+        rt.rt_flags = RTF_UP;
+    }
+    if (dev && dev[0]) rt.rt_dev = (char *)dev;
+    if (ioctl(fd, SIOCADDRT, &rt) != 0) {
+        close(fd);
+        set_err(strerror(errno));
+        return -1;
+    }
+    close(fd);
+    return 0;
+#else
+    (void)dest; (void)gw; (void)dev;
+    set_err("not supported");
+    return -1;
+#endif
+}
+
+int lb_http_get(const char *url, char **body, size_t *len) {
+    char host[256], path[1024];
+    int port = 80;
+    const char *p;
+    struct addrinfo hints, *res = NULL;
+    int fd;
+    char req[1400];
+    char *data = NULL;
+    size_t used = 0, cap = 0;
+    char tmp[4096];
+    char portbuf[16];
+    if (!url || !body || !len) return -1;
+    *body = NULL;
+    *len = 0;
+    if (strncmp(url, "http://", 7) != 0) {
+        set_err("unsupported url");
+        return -1;
+    }
+    p = url + 7;
+    {
+        size_t i = 0;
+        while (*p && *p != '/' && *p != ':' && i + 1 < sizeof(host)) host[i++] = *p++;
+        host[i] = 0;
+        if (*p == ':') {
+            port = atoi(p + 1);
+            while (*p && *p != '/') p++;
+        }
+        snprintf(path, sizeof(path), "%s", *p ? p : "/");
+    }
+    snprintf(portbuf, sizeof(portbuf), "%d", port);
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, portbuf, &hints, &res) != 0 || !res) {
+        set_err("unknown host");
+        return -1;
+    }
+    fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (fd < 0 || connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
+        if (fd >= 0) close(fd);
+        freeaddrinfo(res);
+        set_err("connect failed");
+        return -1;
+    }
+    freeaddrinfo(res);
+    snprintf(req, sizeof(req), "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n", path, host);
+    if (send(fd, req, strlen(req), 0) < 0) {
+        close(fd);
+        set_err("send failed");
+        return -1;
+    }
+    for (;;) {
+        ssize_t r = recv(fd, tmp, sizeof(tmp), 0);
+        char *nd;
+        if (r <= 0) break;
+        if (used + (size_t)r + 1 > cap) {
+            size_t nc = cap ? cap * 2 : 4096;
+            while (nc < used + (size_t)r + 1) nc *= 2;
+            nd = realloc(data, nc);
+            if (!nd) {
+                free(data);
+                close(fd);
+                set_err("out of memory");
+                return -1;
+            }
+            data = nd;
+            cap = nc;
+        }
+        memcpy(data + used, tmp, (size_t)r);
+        used += (size_t)r;
+    }
+    close(fd);
+    if (!data) {
+        set_err("empty response");
+        return -1;
+    }
+    data[used] = 0;
+    {
+        char *sep = strstr(data, "\r\n\r\n");
+        size_t off = sep ? (size_t)(sep - data) + 4 : 0;
+        size_t bl = used > off ? used - off : 0;
+        char *out = malloc(bl + 1);
+        if (!out) {
+            free(data);
+            return -1;
+        }
+        memcpy(out, data + off, bl);
+        out[bl] = 0;
+        free(data);
+        *body = out;
+        *len = bl;
+    }
+    return 0;
+}
+
+int lb_tcp_relay(const char *host, int port, int listen_mode, int fd_in, int fd_out) {
+    int fd = -1, conn = -1;
+    struct addrinfo hints, *res = NULL;
+    char portbuf[16];
+    snprintf(portbuf, sizeof(portbuf), "%d", port);
+    if (listen_mode) {
+        struct sockaddr_in addr;
+        int yes = 1;
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) {
+            set_err(strerror(errno));
+            return -1;
+        }
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons((unsigned short)port);
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+        if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 1) != 0) {
+            close(fd);
+            set_err(strerror(errno));
+            return -1;
+        }
+        conn = accept(fd, NULL, NULL);
+        close(fd);
+        if (conn < 0) {
+            set_err(strerror(errno));
+            return -1;
+        }
+    } else {
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (!host || getaddrinfo(host, portbuf, &hints, &res) != 0 || !res) {
+            set_err("unknown host");
+            return -1;
+        }
+        conn = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+        if (conn < 0 || connect(conn, res->ai_addr, res->ai_addrlen) != 0) {
+            if (conn >= 0) close(conn);
+            freeaddrinfo(res);
+            set_err("connect failed");
+            return -1;
+        }
+        freeaddrinfo(res);
+    }
+    for (;;) {
+        fd_set rf;
+        char buf[4096];
+        int maxfd = conn > fd_in ? conn : fd_in;
+        struct timeval tv;
+        int rc;
+        FD_ZERO(&rf);
+        FD_SET(conn, &rf);
+        if (fd_in >= 0) FD_SET(fd_in, &rf);
+        tv.tv_sec = 30;
+        tv.tv_usec = 0;
+        rc = select(maxfd + 1, &rf, NULL, NULL, &tv);
+        if (rc <= 0) break;
+        if (FD_ISSET(conn, &rf)) {
+            ssize_t r = recv(conn, buf, sizeof(buf), 0);
+            if (r <= 0) break;
+            if (fd_out >= 0) lb_write(fd_out, buf, (size_t)r);
+        }
+        if (fd_in >= 0 && FD_ISSET(fd_in, &rf)) {
+            int r = lb_read(fd_in, buf, sizeof(buf));
+            if (r <= 0) break;
+            if (send(conn, buf, (size_t)r, 0) < 0) break;
+        }
+    }
+    close(conn);
     return 0;
 }
 

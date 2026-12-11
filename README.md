@@ -62,7 +62,9 @@ Applets:
 `init`, `ps`, `kill`, `killall`, `pidof`, `reboot`, `poweroff`, `halt`, `dmesg`,
 `chmod`, `chown`, `chgrp`, `ln`, `hostname`, `free`, `uptime`,
 `ifconfig`, `ip`, `udhcpc`, `ping`,
-`dd`, `df`, `stat`, `readlink`, `realpath`, `mktemp`, `id`, `whoami`, `tty`.
+`dd`, `df`, `stat`, `readlink`, `realpath`, `mktemp`, `id`, `whoami`, `tty`,
+`stty`, `setsid`, `cttyhack`, `groups`, `nohup`, `nice`, `timeout`, `pgrep`, `pkill`,
+`lsmod`, `du`, `blkid`, `cpio` (`-i`, `-t`, `-o`), `hwclock`, `logger`, `route`, `wget`, `nc`.
 
 `lazybox --install DIR` creates `sh`, `init`, and command links in `DIR`.
 A binary named `sh`, `-sh`, `ash`, or `-ash` starts the shell. A binary named `init` runs `init`.
@@ -81,7 +83,7 @@ streams written by GNU gzip; `tar -z` uses the same codec.
 
 Shell builtins:
 
-`cd`, `pwd`, `export`, `unset`, `true`, `false`, `test`, `[`, `sh`, `exit`, `break`, `continue`, `return`, `shift`, `set`, `.`, `eval`, `exec`, `read`, `readonly`, `wait`, `trap`, `umask`, `getopts`, `command`, `alias`, `unalias`, `jobs`, `fg`, `bg`.
+`cd`, `pwd`, `export`, `unset`, `true`, `false`, `test`, `[`, `sh`, `exit`, `break`, `continue`, `return`, `shift`, `set`, `.`, `source`, `eval`, `exec`, `read`, `readonly`, `wait`, `trap`, `umask`, `getopts`, `command`, `alias`, `unalias`, `jobs`, `fg`, `bg`, `local`, `type`, `hash`.
 
 The shell covers pipelines, redirections, `;`, `&&`, `||`, variables, `if`, `for`, `while`, `until`, `case`, functions, command substitution, grouping, subshells, here-documents, background jobs, field splitting, tilde expansion, arithmetic expansion, and parameter expansion.
 

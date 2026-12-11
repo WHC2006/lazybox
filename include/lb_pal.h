@@ -165,6 +165,21 @@ int lb_realpath(const char *path, char *buf, size_t n);
 int lb_fs_usage(const char *path, unsigned long *total_kb, unsigned long *avail_kb);
 int lb_identity(int *uid, int *euid, int *gid, int *egid, char *user, size_t n);
 int lb_ttyname(int fd, char *buf, size_t n);
+int lb_stty_show(int fd, char *buf, size_t n);
+int lb_stty_set(int fd, const char *op);
+int lb_term_size(int fd, int *rows, int *cols);
+int lb_setsid(void);
+int lb_ctty_attach(void);
+int lb_groups(char *buf, size_t n);
+int lb_ignore_hup(void);
+int lb_nice(int inc);
+int lb_lsmod(char *buf, size_t n);
+int lb_set_epoch(long long epoch);
+int lb_hwclock(int op, char *buf, size_t n);
+int lb_syslog(const char *msg);
+int lb_route_add(const char *dest, const char *gw, const char *dev);
+int lb_http_get(const char *url, char **body, size_t *len);
+int lb_tcp_relay(const char *host, int port, int listen_mode, int fd_in, int fd_out);
 
 #ifdef __cplusplus
 }

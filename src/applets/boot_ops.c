@@ -271,21 +271,85 @@ static int find_module(const char *name, char *out, size_t n) {
     return -1;
 }
 
+static void module_base(const char *path, char *out, size_t n) {
+    const char *s = path;
+    const char *p;
+    size_t len;
+    for (p = path; *p; p++) {
+        if (*p == '/' || *p == '\\') s = p + 1;
+    }
+    snprintf(out, n, "%s", s);
+    len = strlen(out);
+    if (len > 3 && strcmp(out + len - 3, ".ko") == 0) out[len - 3] = 0;
+}
+
+static int load_module_deps(const char *modname) {
+    char rel[128] = "";
+    char *text = NULL;
+    char dep_path[LB_PATH_MAX];
+    char *line;
+    char want[128];
+    module_base(modname, want, sizeof(want));
+    {
+        char *osrel = NULL;
+        if (read_file_text("/proc/sys/kernel/osrelease", &osrel) == 0 && osrel) {
+            size_t len = strlen(osrel);
+            if (len && osrel[len - 1] == '\n') osrel[len - 1] = 0;
+            snprintf(rel, sizeof(rel), "%s", osrel);
+            free(osrel);
+        }
+    }
+    snprintf(dep_path, sizeof(dep_path), "/lib/modules/%s/modules.dep", rel);
+    if (read_file_text(dep_path, &text) != 0 || !text) return 0;
+    line = text;
+    while (line && *line) {
+        char *nl = strchr(line, '\n');
+        char *colon;
+        if (nl) *nl = 0;
+        colon = strchr(line, ':');
+        if (colon) {
+            char base[128];
+            *colon = 0;
+            module_base(line, base, sizeof(base));
+            if (strcmp(base, want) == 0) {
+                char *dep = colon + 1;
+                while (*dep) {
+                    char item[LB_PATH_MAX];
+                    char full[LB_PATH_MAX];
+                    size_t k = 0;
+                    while (*dep == ' ') dep++;
+                    if (!*dep) break;
+                    while (*dep && *dep != ' ' && k + 1 < sizeof(item)) item[k++] = *dep++;
+                    item[k] = 0;
+                    snprintf(full, sizeof(full), "/lib/modules/%s/%s", rel, item);
+                    lb_insmod(full, "");
+                }
+                break;
+            }
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    free(text);
+    return 0;
+}
+
 int lb_applet_modprobe(lb_ctx_t *ctx, int argc, char **argv) {
     char path[LB_PATH_MAX];
     char resolved[LB_PATH_MAX];
+    lb_stat_t st;
     if (argc < 2) {
         lb_puts_fd(ctx->fd_err, "modprobe: missing module\n");
         return 1;
     }
-    if (resolve_path(ctx, argv[1], resolved, sizeof(resolved)) == 0 && find_module(resolved, path, sizeof(path)) == 0) {
-        if (lb_insmod(path, "") != 0) return fail_cmd(ctx, "modprobe");
+    if (resolve_path(ctx, argv[1], resolved, sizeof(resolved)) == 0 && lb_stat(resolved, &st) == 0) {
+        if (lb_insmod(resolved, "") != 0) return fail_cmd(ctx, "modprobe");
         return 0;
     }
     if (find_module(argv[1], path, sizeof(path)) != 0) {
         lb_puts_fd(ctx->fd_err, "modprobe: module not found\n");
         return 1;
     }
+    load_module_deps(argv[1]);
     if (lb_insmod(path, "") != 0) return fail_cmd(ctx, "modprobe");
     return 0;
 }
@@ -974,6 +1038,18 @@ int lb_applet_ip(lb_ctx_t *ctx, int argc, char **argv) {
         return lb_puts_fd(ctx->fd_out, buf) == 0 ? 0 : 1;
     }
     if (strcmp(argv[1], "route") == 0) {
+        if (argc >= 4 && strcmp(argv[2], "add") == 0) {
+            const char *dest = argv[3];
+            const char *gw = "";
+            const char *dev = "";
+            int i;
+            for (i = 4; i < argc; i++) {
+                if ((strcmp(argv[i], "via") == 0 || strcmp(argv[i], "gw") == 0) && i + 1 < argc) gw = argv[++i];
+                else if (strcmp(argv[i], "dev") == 0 && i + 1 < argc) dev = argv[++i];
+            }
+            if (lb_route_add(dest, gw, dev) != 0) return fail_cmd(ctx, "ip");
+            return 0;
+        }
         if (lb_ip_route(buf, sizeof(buf)) != 0) return fail_cmd(ctx, "ip");
         return lb_puts_fd(ctx->fd_out, buf) == 0 ? 0 : 1;
     }

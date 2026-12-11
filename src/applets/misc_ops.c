@@ -182,11 +182,19 @@ int lb_applet_date(lb_ctx_t *ctx, int argc, char **argv) {
     int i;
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-u") == 0 || strcmp(argv[i], "--utc") == 0) continue;
+        if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) {
+            long long epoch = lb_date_parse(argv[++i]);
+            if (epoch < 0 || lb_set_epoch(epoch) != 0) {
+                lb_puts_fd(ctx->fd_err, "date: cannot set time\n");
+                return 1;
+            }
+            return 0;
+        }
         if (argv[i][0] == '+') {
             fmt = argv[i] + 1;
             continue;
         }
-        lb_puts_fd(ctx->fd_err, "date: usage: date [-u] [+FORMAT]\n");
+        lb_puts_fd(ctx->fd_err, "date: usage: date [-u] [-s TIME] [+FORMAT]\n");
         return 1;
     }
     date_format(fmt, (int64_t)time(NULL), out, sizeof(out));

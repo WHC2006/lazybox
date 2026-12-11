@@ -1138,3 +1138,44 @@ int lb_ttyname(int fd, char *buf, size_t n) {
     snprintf(buf, n, "CON");
     return 0;
 }
+
+int lb_stty_show(int fd, char *buf, size_t n) {
+    (void)fd;
+    if (!buf || n == 0) return -1;
+    snprintf(buf, n, "echo=1\n");
+    return 0;
+}
+int lb_stty_set(int fd, const char *op) { (void)fd; (void)op; return 0; }
+int lb_term_size(int fd, int *rows, int *cols) {
+    (void)fd;
+    if (rows) *rows = 25;
+    if (cols) *cols = 80;
+    return 0;
+}
+int lb_setsid(void) { return win_unsupported(); }
+int lb_ctty_attach(void) { return 0; }
+int lb_groups(char *buf, size_t n) {
+    char user[128];
+    DWORD len = sizeof(user);
+    if (!GetUserNameA(user, &len)) snprintf(user, sizeof(user), "user");
+    snprintf(buf, n, "%s\n", user);
+    return 0;
+}
+int lb_ignore_hup(void) { return 0; }
+int lb_nice(int inc) { (void)inc; return 0; }
+int lb_lsmod(char *buf, size_t n) { (void)buf; (void)n; return win_unsupported(); }
+int lb_set_epoch(long long epoch) { (void)epoch; return win_unsupported(); }
+int lb_hwclock(int op, char *buf, size_t n) { (void)op; (void)buf; (void)n; return win_unsupported(); }
+int lb_syslog(const char *msg) { (void)msg; return win_unsupported(); }
+int lb_route_add(const char *dest, const char *gw, const char *dev) {
+    (void)dest; (void)gw; (void)dev;
+    return win_unsupported();
+}
+int lb_http_get(const char *url, char **body, size_t *len) {
+    (void)url; (void)body; (void)len;
+    return win_unsupported();
+}
+int lb_tcp_relay(const char *host, int port, int listen_mode, int fd_in, int fd_out) {
+    (void)host; (void)port; (void)listen_mode; (void)fd_in; (void)fd_out;
+    return win_unsupported();
+}

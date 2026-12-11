@@ -54,15 +54,22 @@ static void print_help(void) {
     print_applets(1);
 }
 
-static int run_named_shell(int argc, char **argv) {
+static int run_named_shell(int argc, char **argv, int login) {
     lb_shell_t *sh;
     char **av;
     int code = 0;
     int i;
-    av = calloc((size_t)argc + 1, sizeof(char *));
+    int n = argc + (login ? 1 : 0);
+    av = calloc((size_t)n + 1, sizeof(char *));
     if (!av) return 1;
     av[0] = "sh";
-    for (i = 1; i < argc; i++) av[i] = argv[i];
+    if (login) {
+        av[1] = "-l";
+        for (i = 1; i < argc; i++) av[i + 1] = argv[i];
+        argc = n;
+    } else {
+        for (i = 1; i < argc; i++) av[i] = argv[i];
+    }
     if (argc >= 2 && strcmp(argv[1], "-c") == 0 && argc < 3) {
         lb_puts_fd(2, "lazybox: sh -c needs a command\n");
         free(av);
@@ -127,7 +134,7 @@ int main(int argc, char **argv) {
     strip_exe(name, sizeof(name), bn);
     shell_name = name[0] == '-' ? name + 1 : name;
     if (strcmp(shell_name, "sh") == 0 || strcmp(shell_name, "ash") == 0) {
-        return run_named_shell(argc, argv);
+        return run_named_shell(argc, argv, name[0] == '-');
     }
     if (strcmp(shell_name, "init") == 0) {
         return lb_applet_run("init", argc, argv, 0, 1, 2);

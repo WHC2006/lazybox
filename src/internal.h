@@ -66,7 +66,10 @@ typedef struct {
     int interactive;
     int in_cond;
     int keep_fds;
+    void *locals;
 } lb_ctx_t;
+
+void lb_local_leave(lb_ctx_t *ctx, int depth);
 
 int lb_pos_count(const lb_ctx_t *ctx);
 const char *lb_pos_get(const lb_ctx_t *ctx, int idx);
@@ -201,6 +204,25 @@ int lb_applet_mktemp(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_id(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_whoami(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_tty(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_stty(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_setsid(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_cttyhack(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_groups(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_nohup(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_nice(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_timeout(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_pgrep(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_pkill(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_lsmod(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_du(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_blkid(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_cpio(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_hwclock(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_logger(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_route(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_wget(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_nc(lb_ctx_t *ctx, int argc, char **argv);
+long long lb_date_parse(const char *s);
 int lb_exec_argv(lb_ctx_t *ctx, int argc, char **argv);
 
 int lb_write_all(int fd, const void *buf, size_t n);
