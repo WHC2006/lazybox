@@ -223,6 +223,8 @@ int lb_diskstats(char *buf, size_t n);
 int lb_who_list(char *buf, size_t n);
 int lb_last_list(char *buf, size_t n);
 void lb_text_free(char *text);
+int lb_setuid(int uid);
+int lb_setgid(int gid);
 
 #ifdef __cplusplus
 }

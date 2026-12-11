@@ -84,7 +84,11 @@ Applets:
 `more`, `less`, `ed`, `vi`,
 `top`, `renice`, `killall5`, `fuser`, `lsof`, `watch`, `pstree`, `pwdx`,
 `iostat`, `vmstat`, `mpstat`, `pmap`, `taskset`, `ionice`, `chrt`, `sysctl`,
-`who`, `w`, `users`, `last`.
+`who`, `w`, `users`, `last`,
+`getty`, `login`, `syslogd`, `klogd`, `logread`, `mdev`, `uevent`, `depmod`, `modinfo`,
+`run-parts`, `start-stop-daemon`, `linuxrc`, `run-init`, `bootchartd`,
+`adduser`, `addgroup`, `deluser`, `delgroup`, `passwd`, `su`, `sulogin`, `chpasswd`,
+`cryptpw`, `mkpasswd`, `vlock`, `nologin`, `add-shell`, `remove-shell`.
 
 `lazybox --install DIR` creates `sh`, `init`, and command links in `DIR`.
 A binary named `sh`, `-sh`, `ash`, or `-ash` starts the shell. A binary named `init` runs `init`.

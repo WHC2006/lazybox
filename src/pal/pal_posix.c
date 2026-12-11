@@ -2468,6 +2468,22 @@ int lb_last_list(char *buf, size_t n) {
 
 void lb_text_free(char *text) { free(text); }
 
+int lb_setuid(int uid) {
+    if (setuid((uid_t)uid) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+int lb_setgid(int gid) {
+    if (setgid((gid_t)gid) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
 int lb_wait_any(int *pid, int *status) {
     int st = 0;
     pid_t p;

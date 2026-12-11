@@ -1437,3 +1437,13 @@ int lb_last_list(char *buf, size_t n) {
 }
 
 void lb_text_free(char *text) { free(text); }
+
+int lb_setuid(int uid) {
+    (void)uid;
+    return 0;
+}
+
+int lb_setgid(int gid) {
+    (void)gid;
+    return 0;
+}
