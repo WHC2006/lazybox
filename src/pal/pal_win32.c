@@ -700,6 +700,12 @@ int lb_wait_pid(lb_proc_t *proc, int *status, int nohang) {
 }
 
 int lb_isatty(int fd) { return _isatty(fd); }
+void lb_sleep_ms(unsigned ms) {
+    Sleep(ms);
+}
+
+long long lb_now_ms(void) { return (long long)GetTickCount64(); }
+
 int lb_getpid(void) { return (int)GetCurrentProcessId(); }
 
 static int win_umask = 0;

@@ -67,7 +67,9 @@ static int print_one(lb_ctx_t *ctx, const char *path, const char *name, int long
     return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
 }
 
-static int list_dir(lb_ctx_t *ctx, const char *path, int longfmt, int all) {
+static int list_dir(lb_ctx_t *ctx, const char *path, int longfmt, int all, int recursive, int depth);
+
+static int list_dir(lb_ctx_t *ctx, const char *path, int longfmt, int all, int recursive, int depth) {
     lb_dir_t *dir = lb_opendir(path);
     char **names = NULL;
     int n = 0, cap = 0, i, rc = 0;
@@ -103,8 +105,15 @@ static int list_dir(lb_ctx_t *ctx, const char *path, int longfmt, int all) {
     if (names) qsort(names, (size_t)n, sizeof(char *), cmp_name);
     for (i = 0; i < n; i++) {
         char full[LB_PATH_MAX];
+        lb_stat_t st;
         if (lb_path_join(path, names[i], full, sizeof(full)) != 0) rc = 1;
         else if (print_one(ctx, full, names[i], longfmt) != 0) rc = 1;
+        else if (recursive && depth < 32 && lb_stat(full, &st) == 0 && st.is_dir) {
+            lb_puts_fd(ctx->fd_out, "\n");
+            lb_puts_fd(ctx->fd_out, full);
+            lb_puts_fd(ctx->fd_out, ":\n");
+            if (list_dir(ctx, full, longfmt, all, recursive, depth + 1) != 0) rc = 1;
+        }
         free(names[i]);
     }
     free(names);
@@ -113,11 +122,14 @@ static int list_dir(lb_ctx_t *ctx, const char *path, int longfmt, int all) {
 
 int lb_applet_ls(lb_ctx_t *ctx, int argc, char **argv) {
     lb_getopt_t g;
-    int longfmt = 0, all = 0, opt, rc = 0, i, npaths = 0;
-    lb_getopt_init(&g, argc, argv, "la");
+    int longfmt = 0, all = 0, dir_as_file = 0, recursive = 0, opt, rc = 0, i, npaths = 0;
+    lb_getopt_init(&g, argc, argv, "la1dR");
     while ((opt = lb_getopt_next(&g)) != -1) {
         if (opt == 'l') longfmt = 1;
         else if (opt == 'a') all = 1;
+        else if (opt == '1') longfmt = 0;
+        else if (opt == 'd') dir_as_file = 1;
+        else if (opt == 'R') recursive = 1;
         else {
             lb_puts_fd(ctx->fd_err, "ls: invalid option\n");
             return 1;
@@ -127,7 +139,7 @@ int lb_applet_ls(lb_ctx_t *ctx, int argc, char **argv) {
     if (npaths == 0) {
         char path[LB_PATH_MAX];
         if (lb_path_resolve(ctx, ".", path, sizeof(path)) != 0) return 1;
-        return list_dir(ctx, path, longfmt, all);
+        return list_dir(ctx, path, longfmt, all, recursive, 0);
     }
     for (i = g.optind; i < argc; i++) {
         char path[LB_PATH_MAX];
@@ -143,12 +155,12 @@ int lb_applet_ls(lb_ctx_t *ctx, int argc, char **argv) {
             rc = 1;
             continue;
         }
-        if (st.is_dir) {
+        if (st.is_dir && !dir_as_file) {
             if (npaths > 1) {
                 lb_puts_fd(ctx->fd_out, argv[i]);
                 lb_puts_fd(ctx->fd_out, ":\n");
             }
-            if (list_dir(ctx, path, longfmt, all) != 0) rc = 1;
+            if (list_dir(ctx, path, longfmt, all, recursive, 0) != 0) rc = 1;
         } else if (print_one(ctx, path, argv[i], longfmt) != 0) {
             rc = 1;
         }

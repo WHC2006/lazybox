@@ -17,7 +17,10 @@ endif
 CORE = src/path.c src/shell/lexer.c src/shell/parser.c src/shell/expand.c \
 	src/shell/exec.c src/shell/shell.c src/shell/builtin.c src/shell/vars.c \
 	src/applets/registry.c \
-	src/applets/fs_ops.c src/applets/text_ops.c src/applets/sys_ops.c src/applets/getopt.c
+	src/applets/fs_ops.c src/applets/text_ops.c src/applets/sys_ops.c \
+	src/applets/misc_ops.c src/applets/diff_ops.c \
+	src/applets/archive_ops.c src/applets/awk_ops.c \
+	src/applets/getopt.c
 TRE = vendor/tre-regex/regcomp.c vendor/tre-regex/regexec.c \
 	vendor/tre-regex/regerror.c vendor/tre-regex/tre-mem.c
 
@@ -31,7 +34,7 @@ ANDROID_AR ?= $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
 all: lazybox liblazybox.a
 
 lazybox: $(HOST_SRC) src/main.c
-	$(CC) $(CFLAGS) $(CPPFLAGS) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c -lpthread
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c -lpthread -lm
 	@:
 	@# vendor warnings are expected from TRE; keep the link line simple
 
@@ -45,7 +48,7 @@ windows: lazybox.exe liblazybox-win.a
 
 lazybox.exe: $(WIN_SRC) src/main.c
 	$(WIN_CC) $(CFLAGS) $(CPPFLAGS) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -w \
-		-o $@ $(WIN_SRC) src/main.c -static
+		-o $@ $(WIN_SRC) src/main.c -static -lm
 
 liblazybox-win.a: $(WIN_SRC)
 	@mkdir -p build-win
@@ -61,7 +64,7 @@ ANDROID_CC ?= $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-and
 android: lazybox-android liblazybox-android.a
 
 lazybox-android: $(HOST_SRC) src/main.c
-	$(ANDROID_CC) $(CFLAGS) $(CPPFLAGS) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c -pthread
+	$(ANDROID_CC) $(CFLAGS) $(CPPFLAGS) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c -pthread -lm
 
 liblazybox-android.a: $(HOST_SRC)
 	@mkdir -p build-android

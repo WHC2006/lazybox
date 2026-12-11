@@ -271,3 +271,26 @@ int lb_applet_sha256sum(lb_ctx_t *ctx, int argc, char **argv) {
     }
     return rc;
 }
+
+/* sleep SECONDS... — fractional values add up, like coreutils. */
+int lb_applet_sleep(lb_ctx_t *ctx, int argc, char **argv) {
+    double total = 0.0;
+    int i;
+    if (argc < 2) {
+        lb_puts_fd(ctx->fd_err, "sleep: usage: sleep seconds...\n");
+        return 1;
+    }
+    for (i = 1; i < argc; i++) {
+        char *end = NULL;
+        double v = strtod(argv[i], &end);
+        if (end == argv[i] || (end && *end)) {
+            lb_puts_fd(ctx->fd_err, "sleep: not a number: ");
+            lb_puts_fd(ctx->fd_err, argv[i]);
+            lb_puts_fd(ctx->fd_err, "\n");
+            return 1;
+        }
+        if (v > 0.0) total += v;
+    }
+    if (total > 0.0) lb_sleep_ms((unsigned)(total * 1000.0));
+    return 0;
+}

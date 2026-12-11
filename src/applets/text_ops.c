@@ -288,9 +288,31 @@ static int head_line(lb_ctx_t *ctx, const char *line, int lineno, void *ud) {
     return lb_puts_fd(ctx->fd_out, "\n") == 0 ? 0 : 1;
 }
 
+/* head -5 / tail -1: the count as part of the first flag (coreutils, busybox). */
+static int shorthand_n(const char *a) {
+    int v = 0;
+    if (!a || a[0] != '-' || a[1] < '0' || a[1] > '9') return -1;
+    for (a++; *a; a++) {
+        if (*a < '0' || *a > '9') return -1;
+        v = v * 10 + (*a - '0');
+        if (v > 100000000) return -1;
+    }
+    return v;
+}
+
 static int parse_n(lb_getopt_t *g, int argc, char **argv, const char *opts, int *n, int *optind_out) {
     int opt;
     *n = 10;
+    if (argc > 1) {
+        int sh = shorthand_n(argv[1]);
+        if (sh >= 0) {
+            *n = sh;
+            *optind_out = 2;
+            memset(g, 0, sizeof(*g));
+            g->optind = 2;
+            return 0;
+        }
+    }
     lb_getopt_init(g, argc, argv, opts);
     while ((opt = lb_getopt_next(g)) != -1) {
         if (opt == 'n') {
@@ -1040,4 +1062,212 @@ int lb_applet_tr(lb_ctx_t *ctx, int argc, char **argv) {
         if (w && lb_write_all(ctx->fd_out, buf, (size_t)w) != 0) return 1;
     }
     return 0;
+}
+
+/* printf: the format is reused while arguments remain, as POSIX says. The
+ * conversion spec is handed to snprintf unchanged once its type is known, so
+ * flags, width and precision behave the way a script expects. */
+static const char *put_escaped(lb_ctx_t *ctx, const char *p) {
+    char out[8];
+    switch (*p) {
+        case 'n': return lb_puts_fd(ctx->fd_out, "\n") == 0 ? p + 1 : NULL;
+        case 't': return lb_puts_fd(ctx->fd_out, "\t") == 0 ? p + 1 : NULL;
+        case 'r': return lb_puts_fd(ctx->fd_out, "\r") == 0 ? p + 1 : NULL;
+        case 'a': return lb_puts_fd(ctx->fd_out, "\a") == 0 ? p + 1 : NULL;
+        case 'b': return lb_puts_fd(ctx->fd_out, "\b") == 0 ? p + 1 : NULL;
+        case 'f': return lb_puts_fd(ctx->fd_out, "\f") == 0 ? p + 1 : NULL;
+        case 'v': return lb_puts_fd(ctx->fd_out, "\v") == 0 ? p + 1 : NULL;
+        case '\\': return lb_puts_fd(ctx->fd_out, "\\") == 0 ? p + 1 : NULL;
+        case 'c': return NULL; /* \c: stop all output */
+        case 'x': {
+            unsigned v = 0;
+            int n = 0;
+            const char *q = p + 1;
+            while (n < 2 && ((*q >= '0' && *q <= '9') || (*q >= 'a' && *q <= 'f') ||
+                             (*q >= 'A' && *q <= 'F'))) {
+                v = v * 16u + (unsigned)(*q <= '9' ? *q - '0' : (*q | 32) - 'a' + 10);
+                q++;
+                n++;
+            }
+            if (n == 0) return lb_puts_fd(ctx->fd_out, "x") == 0 ? p + 1 : NULL;
+            out[0] = (char)v;
+            return lb_write_all(ctx->fd_out, out, 1) == 0 ? q : NULL;
+        }
+        default:
+            if (*p >= '0' && *p <= '7') {
+                unsigned v = 0;
+                int n = 0;
+                const char *q = p;
+                while (n < 3 && *q >= '0' && *q <= '7') {
+                    v = v * 8u + (unsigned)(*q - '0');
+                    q++;
+                    n++;
+                }
+                out[0] = (char)v;
+                return lb_write_all(ctx->fd_out, out, 1) == 0 ? q : NULL;
+            }
+            out[0] = '\\';
+            if (lb_write_all(ctx->fd_out, out, 1) != 0) return NULL;
+            return p; /* re-dispatch the unknown byte as itself */
+    }
+}
+
+int lb_applet_printf(lb_ctx_t *ctx, int argc, char **argv) {
+    const char *fmt;
+    int argi = 2;
+    if (argc < 2) {
+        lb_puts_fd(ctx->fd_err, "printf: missing format\n");
+        return 1;
+    }
+    fmt = argv[1];
+    for (;;) {
+        const char *p = fmt;
+        int consumed = 0;
+        while (*p) {
+            if (*p == '\\') {
+                const char *next = put_escaped(ctx, p + 1);
+                if (!next) return p[1] == 'c' ? 0 : 1; /* \c stops output */
+                p = next;
+                continue;
+            }
+            if (*p != '%') {
+                if (lb_write_all(ctx->fd_out, p, 1) != 0) return 1;
+                p++;
+                continue;
+            }
+            if (p[1] == '%') {
+                if (lb_puts_fd(ctx->fd_out, "%") != 0) return 1;
+                p += 2;
+                continue;
+            }
+            {
+                char spec[32], buf[512];
+                size_t n = 0;
+                const char *q = p + 1;
+                const char *val;
+                char conv;
+                spec[n++] = '%';
+                while (*q && strchr("-+ #0", *q) && n < sizeof(spec) - 4)
+                    spec[n++] = *q++;
+                while (*q >= '0' && *q <= '9' && n < sizeof(spec) - 4)
+                    spec[n++] = *q++;
+                if (*q == '.') {
+                    spec[n++] = *q++;
+                    while (*q >= '0' && *q <= '9' && n < sizeof(spec) - 4)
+                        spec[n++] = *q++;
+                }
+                conv = *q;
+                if (!conv) {
+                    lb_puts_fd(ctx->fd_err, "printf: incomplete conversion\n");
+                    return 1;
+                }
+                val = argi < argc ? argv[argi] : NULL;
+                if (val) {
+                    argi++;
+                    consumed = 1;
+                }
+                if (conv == 'b') {
+                    /* bash: the argument carries its own escapes */
+                    const char *t = val ? val : "";
+                    while (*t) {
+                        if (*t == '\\') {
+                            const char *next = put_escaped(ctx, t + 1);
+                            if (!next) return 0;
+                            t = next;
+                            continue;
+                        }
+                        if (lb_write_all(ctx->fd_out, t, 1) != 0) return 1;
+                        t++;
+                    }
+                } else if (conv == 's' || conv == 'c') {
+                    spec[n++] = (conv == 's') ? 's' : 'c';
+                    spec[n] = 0;
+                    if (conv == 's')
+                        snprintf(buf, sizeof(buf), spec, val ? val : "");
+                    else
+                        snprintf(buf, sizeof(buf), spec,
+                                 (val && val[0]) ? val[0] : 0);
+                    if (lb_puts_fd(ctx->fd_out, buf) != 0) return 1;
+                } else if (strchr("diouxX", conv)) {
+                    long long v = val ? strtoll(val, NULL, 0) : 0;
+                    spec[n++] = conv;
+                    spec[n] = 0;
+                    if (conv == 'd' || conv == 'i')
+                        snprintf(buf, sizeof(buf), spec, v);
+                    else
+                        snprintf(buf, sizeof(buf), spec, (unsigned long long)v);
+                    if (lb_puts_fd(ctx->fd_out, buf) != 0) return 1;
+                } else if (strchr("eEfgG", conv)) {
+                    double d = val ? strtod(val, NULL) : 0.0;
+                    spec[n++] = conv;
+                    spec[n] = 0;
+                    snprintf(buf, sizeof(buf), spec, d);
+                    if (lb_puts_fd(ctx->fd_out, buf) != 0) return 1;
+                } else {
+                    /* Not a conversion we know: print it as written. */
+                    if (lb_write_all(ctx->fd_out, p, (size_t)(q - p + 1)) != 0)
+                        return 1;
+                }
+                p = q + 1;
+            }
+        }
+        /* POSIX: repeat only while arguments are left AND the pass used one,
+         * otherwise "printf 'hi' a" would loop for ever. */
+        if (!consumed || argi >= argc) return 0;
+    }
+}
+
+/* seq [first [inc]] last — integers only, like the common case. */
+int lb_applet_seq(lb_ctx_t *ctx, int argc, char **argv) {
+    long long first = 1, inc = 1, last = 1;
+    char line[32];
+    if (argc == 2) last = strtoll(argv[1], NULL, 10);
+    else if (argc == 3) { first = strtoll(argv[1], NULL, 10); last = strtoll(argv[2], NULL, 10); }
+    else if (argc == 4) {
+        first = strtoll(argv[1], NULL, 10);
+        inc = strtoll(argv[2], NULL, 10);
+        last = strtoll(argv[3], NULL, 10);
+    } else {
+        lb_puts_fd(ctx->fd_err, "seq: usage: seq [first [inc]] last\n");
+        return 1;
+    }
+    if (inc == 0) {
+        lb_puts_fd(ctx->fd_err, "seq: increment must not be 0\n");
+        return 1;
+    }
+    for (long long v = first; (inc > 0) ? v <= last : v >= last; v += inc) {
+        snprintf(line, sizeof(line), "%lld\n", v);
+        if (lb_puts_fd(ctx->fd_out, line) != 0) return 1;
+    }
+    return 0;
+}
+
+/* tee [-a] [file...] — copy stdin to stdout and to every file. */
+int lb_applet_tee(lb_ctx_t *ctx, int argc, char **argv) {
+    int append = 0, i, rc = 0;
+    int fds[16], nf = 0;
+    char buf[32768];
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-a") == 0) { append = 1; continue; }
+        if (nf >= (int)(sizeof(fds) / sizeof(fds[0]))) break;
+        fds[nf] = lb_open(argv[i], LB_O_WRONLY | LB_O_CREAT | (append ? LB_O_APPEND : LB_O_TRUNC), 0666);
+        if (fds[nf] < 0) {
+            lb_puts_fd(ctx->fd_err, "tee: cannot open ");
+            lb_puts_fd(ctx->fd_err, argv[i]);
+            lb_puts_fd(ctx->fd_err, "\n");
+            rc = 1;
+            continue;
+        }
+        nf++;
+    }
+    for (;;) {
+        int r = lb_read(ctx->fd_in, buf, sizeof(buf));
+        if (r < 0) { rc = 1; break; }
+        if (r == 0) break;
+        if (lb_write_all(ctx->fd_out, buf, (size_t)r) != 0) { rc = 1; break; }
+        for (i = 0; i < nf; i++)
+            if (lb_write_all(fds[i], buf, (size_t)r) != 0) rc = 1;
+    }
+    for (i = 0; i < nf; i++) lb_close(fds[i]);
+    return rc;
 }

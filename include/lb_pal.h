@@ -95,6 +95,10 @@ int lb_spawn_not_found(void);
 
 int lb_isatty(int fd);
 int lb_getpid(void);
+/* Sleep for at least ms milliseconds (used by the sleep applet). */
+void lb_sleep_ms(unsigned ms);
+/* Milliseconds on a monotonic clock (used by the time applet). */
+long long lb_now_ms(void);
 int lb_umask(int mask, int set);
 int lb_setpgid(int pid, int pgid);
 int lb_tcgetpgrp(int fd);

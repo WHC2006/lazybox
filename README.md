@@ -52,7 +52,24 @@ If the executable basename is `busybox` or `busybox.exe`, the same multi-call ru
 
 Applets:
 
-`echo`, `cat`, `ls`, `grep`, `mkdir`, `touch`, `cp`, `mv`, `rm`, `head`, `tail`, `wc`, `sed`, `find`, `xargs`, `sort`, `uniq`, `cut`, `tr`, `env`, `which`, `dirname`, `basename`, `sha256sum`.
+`echo`, `printf`, `seq`, `sleep`, `tee`, `cat`, `ls` (`-l`, `-a`, `-1`, `-d`, `-R`),
+`grep`, `mkdir`, `touch`, `cp`, `mv`, `rm`, `rmdir`, `head`, `tail`, `wc`, `sed`,
+`find`, `xargs`, `sort`, `uniq`, `cut`, `tr`, `env`, `which`, `dirname`, `basename`,
+`sha256sum`, `md5sum`, `true`, `false`, `yes`, `date`, `uname`, `expr`, `time`,
+`diff` (`-u`, `-q`), `gzip` / `gunzip` / `zcat`, `tar` (`c`/`x`/`t`, `-f`, `-z`, `-v`, `-C`),
+`awk`.
+
+`awk` is a practical subset: fields and `NF`/`NR`, arithmetic, comparisons, `&&`/`||`/`!`,
+string concatenation, `~`/`!~` and `/re/` patterns, string and number functions
+(`length`, `substr`, `index`, `split`, `sprintf`, `tolower`, `toupper`, `int`,
+`sqrt`, `exp`, `log`, `sin`, `cos`, `atan2`), `print`/`printf`, assignments,
+`if`/`else`, `while`, `for`, `next`, `exit`, `BEGIN`/`END`, `-F`, `-v` and `-f`.
+Not implemented: arrays, user-defined functions, `getline`, `sub`/`gsub`, and
+assignment to `$0`/`$n`.
+
+`head` and `tail` take `-n N` or the shorthand `-N`. `gzip` compresses with its own
+DEFLATE encoder (LZ77 plus fixed Huffman codes) and reads both its own output and
+streams written by GNU gzip; `tar -z` uses the same codec.
 
 Shell builtins:
 

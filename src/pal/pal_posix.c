@@ -339,6 +339,20 @@ int lb_wait_pid(lb_proc_t *proc, int *status, int nohang) {
 }
 
 int lb_isatty(int fd) { return isatty(fd); }
+void lb_sleep_ms(unsigned ms) {
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ms / 1000u);
+    ts.tv_nsec = (long)(ms % 1000u) * 1000000L;
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
+    }
+}
+
+long long lb_now_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
+}
+
 int lb_getpid(void) { return (int)getpid(); }
 
 int lb_umask(int mask, int set) {

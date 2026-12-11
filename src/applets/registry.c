@@ -4,6 +4,10 @@
 
 static const lb_applet_ent_t applets[] = {
     {"echo", lb_applet_echo},
+    {"printf", lb_applet_printf},
+    {"seq", lb_applet_seq},
+    {"sleep", lb_applet_sleep},
+    {"tee", lb_applet_tee},
     {"cat", lb_applet_cat},
     {"ls", lb_applet_ls},
     {"grep", lb_applet_grep},
@@ -27,6 +31,21 @@ static const lb_applet_ent_t applets[] = {
     {"dirname", lb_applet_dirname},
     {"basename", lb_applet_basename},
     {"sha256sum", lb_applet_sha256sum},
+    {"md5sum", lb_applet_md5sum},
+    {"true", lb_applet_true},
+    {"false", lb_applet_false},
+    {"yes", lb_applet_yes},
+    {"date", lb_applet_date},
+    {"uname", lb_applet_uname},
+    {"rmdir", lb_applet_rmdir},
+    {"expr", lb_applet_expr},
+    {"time", lb_applet_time},
+    {"diff", lb_applet_diff},
+    {"gzip", lb_applet_gzip},
+    {"gunzip", lb_applet_gzip},
+    {"zcat", lb_applet_gzip},
+    {"tar", lb_applet_tar},
+    {"awk", lb_applet_awk},
 };
 
 const lb_applet_ent_t *lb_applet_lookup(const char *name) {
