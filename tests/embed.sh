@@ -38,7 +38,7 @@ echo "$err" | trim | grep -q "needs a command" || fail "missing sh -c message [$
 mkdir -p "$root/work/sub"
 here=$(pwd)
 if [ -n "$run" ]; then
-    x86_64-w64-mingw32-gcc -std=c11 -Iinclude -Isrc -o "$root/embed_host.exe" tests/embed_host.c liblazybox-win.a -static -lm
+    x86_64-w64-mingw32-gcc -std=c11 -Iinclude -Isrc -o "$root/embed_host.exe" tests/embed_host.c liblazybox-win.a -static -lm -lws2_32
     host="$root/embed_host.exe"
 else
     cc -std=c11 -Iinclude -Isrc -o "$root/embed_host" tests/embed_host.c liblazybox.a -lpthread -lm

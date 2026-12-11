@@ -236,6 +236,13 @@ int lb_blkdiscard(const char *path);
 int lb_file_flags(const char *path, unsigned *flags, int set);
 int lb_eject(const char *path);
 int lb_freeramdisk(const char *path);
+int lb_resolve(const char *host, int ipv6, char *out, size_t n);
+int lb_tcp_connect(const char *host, int port);
+int lb_tcp_listen(const char *host, int port, int *bound_port);
+int lb_tcp_accept(int fd);
+int lb_udp_exchange(const char *host, int port, const void *req, size_t reqn, void *rep, size_t repn, int timeout_ms);
+int lb_net_table(const char *name, char *buf, size_t n);
+int lb_ping6(const char *host, int count, char *out, size_t n);
 
 #ifdef __cplusplus
 }

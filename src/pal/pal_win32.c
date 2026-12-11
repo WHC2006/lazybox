@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 
 struct lb_dir {
@@ -1517,6 +1519,179 @@ int lb_freeramdisk(const char *path) {
     lb_stat_t st;
     if (lb_stat(path, &st) != 0) return -1;
     return 0;
+}
+
+static int winsock_ready;
+
+static int winsock_init(void) {
+    WSADATA wsa;
+    if (winsock_ready) return 0;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+        set_err("winsock failed");
+        return -1;
+    }
+    winsock_ready = 1;
+    return 0;
+}
+
+int lb_resolve(const char *host, int ipv6, char *out, size_t n) {
+    struct addrinfo hints, *res = NULL, *p;
+    size_t used = 0;
+    if (!host || !out || n == 0) return -1;
+    out[0] = 0;
+    if (winsock_init() != 0) return -1;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = ipv6 ? AF_INET6 : AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) {
+        set_err("unknown host");
+        return -1;
+    }
+    for (p = res; p; p = p->ai_next) {
+        char addr[128];
+        int wrote;
+        addr[0] = 0;
+        if (p->ai_family == AF_INET) {
+            struct sockaddr_in *in = (struct sockaddr_in *)p->ai_addr;
+            inet_ntop(AF_INET, &in->sin_addr, addr, sizeof(addr));
+        } else if (p->ai_family == AF_INET6) {
+            struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)p->ai_addr;
+            inet_ntop(AF_INET6, &in6->sin6_addr, addr, sizeof(addr));
+        }
+        if (!addr[0]) continue;
+        wrote = snprintf(out + used, n - used, "%s\n", addr);
+        if (wrote < 0 || used + (size_t)wrote + 1 >= n) break;
+        used += (size_t)wrote;
+    }
+    freeaddrinfo(res);
+    return out[0] ? 0 : -1;
+}
+
+int lb_tcp_connect(const char *host, int port) {
+    struct addrinfo hints, *res = NULL;
+    char portbuf[16];
+    SOCKET s;
+    int fd;
+    if (!host || winsock_init() != 0) return -1;
+    snprintf(portbuf, sizeof(portbuf), "%d", port);
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, portbuf, &hints, &res) != 0 || !res) {
+        set_err("unknown host");
+        return -1;
+    }
+    s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (s == INVALID_SOCKET || connect(s, res->ai_addr, (int)res->ai_addrlen) != 0) {
+        if (s != INVALID_SOCKET) closesocket(s);
+        freeaddrinfo(res);
+        set_err("connect failed");
+        return -1;
+    }
+    freeaddrinfo(res);
+    fd = _open_osfhandle((intptr_t)s, _O_RDWR | _O_BINARY);
+    if (fd < 0) {
+        closesocket(s);
+        set_err("socket handle failed");
+        return -1;
+    }
+    return fd;
+}
+
+int lb_tcp_listen(const char *host, int port, int *bound_port) {
+    SOCKET s;
+    struct sockaddr_in addr;
+    int alen = sizeof(addr);
+    int yes = 1;
+    int fd;
+    if (winsock_init() != 0) return -1;
+    s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s == INVALID_SOCKET) {
+        set_err("socket failed");
+        return -1;
+    }
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&yes, sizeof(yes));
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((unsigned short)port);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    (void)host;
+    if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(s, 8) != 0) {
+        closesocket(s);
+        set_err("listen failed");
+        return -1;
+    }
+    if (getsockname(s, (struct sockaddr *)&addr, &alen) == 0 && bound_port) *bound_port = ntohs(addr.sin_port);
+    else if (bound_port) *bound_port = port;
+    fd = _open_osfhandle((intptr_t)s, _O_RDWR | _O_BINARY);
+    if (fd < 0) {
+        closesocket(s);
+        return -1;
+    }
+    return fd;
+}
+
+int lb_tcp_accept(int fd) {
+    SOCKET s = (SOCKET)_get_osfhandle(fd);
+    SOCKET c = accept(s, NULL, NULL);
+    int nfd;
+    if (c == INVALID_SOCKET) {
+        set_err("accept failed");
+        return -1;
+    }
+    nfd = _open_osfhandle((intptr_t)c, _O_RDWR | _O_BINARY);
+    if (nfd < 0) {
+        closesocket(c);
+        return -1;
+    }
+    return nfd;
+}
+
+int lb_udp_exchange(const char *host, int port, const void *req, size_t reqn, void *rep, size_t repn, int timeout_ms) {
+    struct addrinfo hints, *res = NULL;
+    char portbuf[16];
+    SOCKET s;
+    DWORD tv;
+    int r;
+    if (!host || !req || !rep || winsock_init() != 0) return -1;
+    snprintf(portbuf, sizeof(portbuf), "%d", port);
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    if (getaddrinfo(host, portbuf, &hints, &res) != 0 || !res) {
+        set_err("unknown host");
+        return -1;
+    }
+    s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (s == INVALID_SOCKET) {
+        freeaddrinfo(res);
+        return -1;
+    }
+    tv = timeout_ms > 0 ? (DWORD)timeout_ms : 1000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
+    sendto(s, (const char *)req, (int)reqn, 0, res->ai_addr, (int)res->ai_addrlen);
+    r = recv(s, (char *)rep, (int)repn, 0);
+    closesocket(s);
+    freeaddrinfo(res);
+    if (r < 0) {
+        set_err("timeout");
+        return -1;
+    }
+    return r;
+}
+
+int lb_net_table(const char *name, char *buf, size_t n) {
+    (void)name;
+    if (buf && n) buf[0] = 0;
+    return 0;
+}
+
+int lb_ping6(const char *host, int count, char *out, size_t n) {
+    (void)host;
+    (void)count;
+    if (out && n) out[0] = 0;
+    set_err("unsupported");
+    return -1;
 }
 
 int lb_setuid(int uid) {

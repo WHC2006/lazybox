@@ -2732,6 +2732,229 @@ int lb_freeramdisk(const char *path) {
     return 0;
 }
 
+int lb_resolve(const char *host, int ipv6, char *out, size_t n) {
+    struct addrinfo hints, *res = NULL, *p;
+    size_t used = 0;
+    if (!host || !out || n == 0) return -1;
+    out[0] = 0;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = ipv6 ? AF_INET6 : AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) {
+        set_err("unknown host");
+        return -1;
+    }
+    for (p = res; p; p = p->ai_next) {
+        char addr[128];
+        int wrote;
+        addr[0] = 0;
+        if (p->ai_family == AF_INET) {
+            struct sockaddr_in *in = (struct sockaddr_in *)p->ai_addr;
+            inet_ntop(AF_INET, &in->sin_addr, addr, sizeof(addr));
+        } else if (p->ai_family == AF_INET6) {
+            struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)p->ai_addr;
+            inet_ntop(AF_INET6, &in6->sin6_addr, addr, sizeof(addr));
+        }
+        if (!addr[0]) continue;
+        wrote = snprintf(out + used, n - used, "%s\n", addr);
+        if (wrote < 0 || used + (size_t)wrote + 1 >= n) break;
+        used += (size_t)wrote;
+    }
+    freeaddrinfo(res);
+    if (!out[0]) {
+        set_err("unknown host");
+        return -1;
+    }
+    return 0;
+}
+
+int lb_tcp_connect(const char *host, int port) {
+    struct addrinfo hints, *res = NULL;
+    char portbuf[16];
+    int fd;
+    struct timeval tv;
+    if (!host) {
+        set_err("missing host");
+        return -1;
+    }
+    snprintf(portbuf, sizeof(portbuf), "%d", port);
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, portbuf, &hints, &res) != 0 || !res) {
+        set_err("unknown host");
+        return -1;
+    }
+    fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (fd < 0 || connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
+        if (fd >= 0) close(fd);
+        freeaddrinfo(res);
+        set_err("connect failed");
+        return -1;
+    }
+    freeaddrinfo(res);
+    tv.tv_sec = 3;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    return fd;
+}
+
+int lb_tcp_listen(const char *host, int port, int *bound_port) {
+    int fd, yes = 1;
+    struct sockaddr_in addr;
+    socklen_t alen = sizeof(addr);
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((unsigned short)port);
+    if (host && host[0] && inet_pton(AF_INET, host, &addr.sin_addr) == 1) {
+        /* bound to the requested address */
+    } else {
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    }
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 8) != 0) {
+        close(fd);
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (getsockname(fd, (struct sockaddr *)&addr, &alen) == 0 && bound_port) {
+        *bound_port = ntohs(addr.sin_port);
+    } else if (bound_port) {
+        *bound_port = port;
+    }
+    return fd;
+}
+
+int lb_tcp_accept(int fd) {
+    int c = accept(fd, NULL, NULL);
+    if (c < 0) set_err(strerror(errno));
+    return c;
+}
+
+int lb_udp_exchange(const char *host, int port, const void *req, size_t reqn, void *rep, size_t repn, int timeout_ms) {
+    struct addrinfo hints, *res = NULL;
+    char portbuf[16];
+    int fd;
+    struct timeval tv;
+    ssize_t r;
+    if (!host || !req || !rep || repn == 0) return -1;
+    snprintf(portbuf, sizeof(portbuf), "%d", port);
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    if (getaddrinfo(host, portbuf, &hints, &res) != 0 || !res) {
+        set_err("unknown host");
+        return -1;
+    }
+    fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (fd < 0) {
+        freeaddrinfo(res);
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (timeout_ms < 1) timeout_ms = 1000;
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    if (sendto(fd, req, reqn, 0, res->ai_addr, res->ai_addrlen) < 0) {
+        close(fd);
+        freeaddrinfo(res);
+        set_err(strerror(errno));
+        return -1;
+    }
+    r = recv(fd, rep, repn, 0);
+    close(fd);
+    freeaddrinfo(res);
+    if (r < 0) {
+        set_err("timeout");
+        return -1;
+    }
+    return (int)r;
+}
+
+int lb_net_table(const char *name, char *buf, size_t n) {
+    const char *path = NULL;
+    FILE *f;
+    size_t got;
+    if (!buf || n == 0) return -1;
+    buf[0] = 0;
+    if (!name) return -1;
+    if (strcmp(name, "tcp") == 0) path = "/proc/net/tcp";
+    else if (strcmp(name, "udp") == 0) path = "/proc/net/udp";
+    else if (strcmp(name, "arp") == 0 || strcmp(name, "neigh") == 0) path = "/proc/net/arp";
+    else if (strcmp(name, "tcp6") == 0) path = "/proc/net/tcp6";
+    else return -1;
+    f = fopen(path, "r");
+    if (!f) {
+        set_err("cannot read network table");
+        return -1;
+    }
+    got = fread(buf, 1, n - 1, f);
+    fclose(f);
+    buf[got] = 0;
+    return 0;
+}
+
+int lb_ping6(const char *host, int count, char *out, size_t n) {
+    struct addrinfo hints, *res = NULL;
+    int fd, i, ok = 0;
+    size_t used = 0;
+    if (!out || n == 0) return -1;
+    out[0] = 0;
+    if (count < 1) count = 1;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET6;
+    if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) {
+        set_err("unknown host");
+        return -1;
+    }
+    fd = socket(AF_INET6, SOCK_DGRAM, IPPROTO_ICMPV6);
+    if (fd < 0) fd = socket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
+    if (fd < 0) {
+        freeaddrinfo(res);
+        set_err(strerror(errno));
+        return -1;
+    }
+    for (i = 0; i < count; i++) {
+        unsigned char pkt[16];
+        unsigned char reply[256];
+        struct timeval tv;
+        ssize_t r;
+        int wrote;
+        memset(pkt, 0, sizeof(pkt));
+        pkt[0] = 128;
+        pkt[6] = (unsigned char)(i >> 8);
+        pkt[7] = (unsigned char)i;
+        if (sendto(fd, pkt, sizeof(pkt), 0, res->ai_addr, res->ai_addrlen) < 0) {
+            set_err(strerror(errno));
+            close(fd);
+            freeaddrinfo(res);
+            return -1;
+        }
+        tv.tv_sec = 2;
+        tv.tv_usec = 0;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        r = recv(fd, reply, sizeof(reply), 0);
+        if (r > 0) {
+            ok++;
+            wrote = snprintf(out + used, n - used, "reply from %s\n", host);
+        } else {
+            wrote = snprintf(out + used, n - used, "timeout from %s\n", host);
+        }
+        if (wrote > 0) used += (size_t)wrote;
+        if (used + 1 >= n) break;
+    }
+    close(fd);
+    freeaddrinfo(res);
+    return ok ? 0 : -1;
+}
+
 int lb_setuid(int uid) {
     if (setuid((uid_t)uid) != 0) {
         set_err(strerror(errno));

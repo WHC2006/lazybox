@@ -91,7 +91,11 @@ Applets:
 `cryptpw`, `mkpasswd`, `vlock`, `nologin`, `add-shell`, `remove-shell`,
 `lsblk`, `fdisk`, `mke2fs`, `mkfs.ext2`, `mkfs.vfat`, `mkdosfs`, `mkswap`, `swapon`, `swapoff`,
 `fsck`, `fsck.minix`, `mkfs.minix`, `blockdev`, `findfs`, `mountpoint`, `fstrim`, `blkdiscard`,
-`tune2fs`, `chattr`, `lsattr`, `eject`, `freeramdisk`.
+`tune2fs`, `chattr`, `lsattr`, `eject`, `freeramdisk`,
+`netstat`, `nslookup`, `traceroute`, `traceroute6`, `ping6`, `ipaddr`, `iplink`, `iproute`,
+`iprule`, `iptunnel`, `ipneigh`, `ifup`, `ifdown`, `nameif`, `telnet`, `tftp`, `ftpget`, `ftpput`,
+`httpd`, `ntpd`, `rdate`, `arp`, `arping`, `ssl_client`, `ssl_server`, `dnsdomainname`, `whois`,
+`ipcalc`, `udhcpc6`, `udhcpd`, `netcat`.
 
 `lazybox --install DIR` creates `sh`, `init`, and command links in `DIR`.
 A binary named `sh`, `-sh`, `ash`, or `-ash` starts the shell. A binary named `init` runs `init`.

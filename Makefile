@@ -23,7 +23,7 @@ CORE = src/path.c src/shell/lexer.c src/shell/parser.c src/shell/expand.c \
 	src/applets/boot_ops.c src/applets/sys_more.c src/applets/admin_ops.c \
 	src/applets/small_ops.c src/applets/pack_ops.c src/applets/edit_ops.c \
 	src/applets/proc_ops.c src/applets/login_ops.c src/applets/acct_ops.c \
-	src/applets/disk_ops.c \
+	src/applets/disk_ops.c src/applets/net_ops.c \
 	src/applets/getopt.c
 TRE = vendor/tre-regex/regcomp.c vendor/tre-regex/regexec.c \
 	vendor/tre-regex/regerror.c vendor/tre-regex/tre-mem.c
@@ -52,7 +52,7 @@ windows: lazybox.exe liblazybox-win.a
 
 lazybox.exe: $(WIN_SRC) src/main.c
 	$(WIN_CC) $(CFLAGS) $(CPPFLAGS) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -w \
-		-o $@ $(WIN_SRC) src/main.c -static -lm
+		-o $@ $(WIN_SRC) src/main.c -static -lm -lws2_32
 
 liblazybox-win.a: $(WIN_SRC)
 	@mkdir -p build-win
@@ -93,6 +93,7 @@ check: lazybox liblazybox.a
 	sh tests/proc.sh ./lazybox
 	sh tests/bootacct.sh ./lazybox
 	sh tests/disk.sh ./lazybox
+	sh tests/net.sh ./lazybox
 
 clean:
 	rm -f lazybox lazybox.exe lazybox-android liblazybox.a liblazybox-win.a liblazybox-android.a *.o
