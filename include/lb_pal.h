@@ -187,6 +187,7 @@ int lb_nproc(void);
 int lb_hostid(char *buf, size_t n);
 int lb_arch(char *buf, size_t n);
 void lb_sleep_us(unsigned us);
+int lb_fallocate(const char *path, long long size);
 
 #ifdef __cplusplus
 }

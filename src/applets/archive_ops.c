@@ -472,6 +472,30 @@ static int gz_decompress_buf(const unsigned char *in, size_t n, mbuf_t *out) {
     return 0;
 }
 
+int lb_inflate_raw(const unsigned char *in, size_t n, unsigned char **out, size_t *outn) {
+    mbuf_t b;
+    memset(&b, 0, sizeof(b));
+    if (inflate_all(in, n, &b) != 0) {
+        free(b.p);
+        return -1;
+    }
+    *out = b.p ? b.p : calloc(1, 1);
+    *outn = b.n;
+    return *out ? 0 : -1;
+}
+
+int lb_gunzip_mem(const unsigned char *in, size_t n, unsigned char **out, size_t *outn) {
+    mbuf_t b;
+    memset(&b, 0, sizeof(b));
+    if (gz_decompress_buf(in, n, &b) != 0) {
+        free(b.p);
+        return -1;
+    }
+    *out = b.p ? b.p : calloc(1, 1);
+    *outn = b.n;
+    return *out ? 0 : -1;
+}
+
 /* gzip [-d] [-c] [-k] [-1..-9] [FILE...]; argv[0] may be gunzip or zcat. */
 int lb_applet_gzip(lb_ctx_t *ctx, int argc, char **argv) {
     int decompress, to_stdout, keep, i, rc = 0, nf = 0;

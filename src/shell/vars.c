@@ -30,6 +30,7 @@ int lb_var_set(lb_ctx_t *ctx, const char *name, const char *value, int export_mo
         strcpy(ctx->vars[ctx->var_n].name, name);
         ctx->vars[ctx->var_n].value = NULL;
         ctx->vars[ctx->var_n].exported = 0;
+        ctx->vars[ctx->var_n].readonly = 0;
         i = ctx->var_n++;
     }
     nv = malloc(strlen(value) + 1);

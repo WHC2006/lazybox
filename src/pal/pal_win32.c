@@ -1254,3 +1254,7 @@ int lb_arch(char *buf, size_t n) {
 void lb_sleep_us(unsigned us) {
     Sleep((us + 999u) / 1000u);
 }
+
+int lb_fallocate(const char *path, long long size) {
+    return lb_truncate(path, size);
+}

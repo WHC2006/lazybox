@@ -1824,6 +1824,21 @@ void lb_sleep_us(unsigned us) {
     }
 }
 
+int lb_fallocate(const char *path, long long size) {
+    int fd = open(path, O_RDWR | O_CREAT, 0666);
+    if (fd < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (ftruncate(fd, (off_t)size) != 0) {
+        set_err(strerror(errno));
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    return 0;
+}
+
 int lb_wait_any(int *pid, int *status) {
     int st = 0;
     pid_t p;

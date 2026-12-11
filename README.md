@@ -77,7 +77,10 @@ Applets:
 `tac`, `nl`, `paste`, `fold`, `expand`, `unexpand`, `rev`, `comm`, `split`, `cmp`, `strings`,
 `od`, `hexdump`, `hd`, `cksum`, `sum`, `sha1sum`, `sha512sum`,
 `base64`, `base32`, `uuencode`, `uudecode`, `dos2unix`, `unix2dos`,
-`usleep`, `nproc`, `arch`, `hostid`, `logname`, `clear`, `getopt`.
+`usleep`, `nproc`, `arch`, `hostid`, `logname`, `clear`, `getopt`,
+`tree`, `patch`, `unzip`, `bzip2`, `bunzip2`, `bzcat`, `xz`, `unxz`, `xzcat`,
+`lzma`, `unlzma`, `lzcat`, `lzop`, `unlzop`, `lzopcat`, `uncompress`,
+`ar`, `rpm`, `rpm2cpio`, `dpkg`, `dpkg-deb`, `fallocate`, `shred`.
 
 `lazybox --install DIR` creates `sh`, `init`, and command links in `DIR`.
 A binary named `sh`, `-sh`, `ash`, or `-ash` starts the shell. A binary named `init` runs `init`.
