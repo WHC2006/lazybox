@@ -43,10 +43,70 @@ static unsigned long mount_flags(const char *opts, char *data, size_t n) {
     return flags;
 }
 
+static int mount_one(const char *src, const char *dst, const char *type, unsigned long flags, const char *data) {
+    static const char *probe[] = {
+        "ext4", "ext3", "ext2", "vfat", "exfat", "ntfs", "iso9660", "tmpfs",
+        "proc", "sysfs", "devtmpfs", "devpts", "overlay", "squashfs", "xfs",
+        "btrfs", "f2fs", "nfs", NULL
+    };
+    int i;
+    if (type && type[0] && strcmp(type, "auto") != 0) return lb_mount(src, dst, type, flags, data);
+    if (flags & 4096) return lb_mount(src, dst, "none", flags, data);
+    for (i = 0; probe[i]; i++) {
+        if (lb_mount(src, dst, probe[i], flags, data) == 0) return 0;
+    }
+    return -1;
+}
+
+static int mount_all(lb_ctx_t *ctx, const char *only_type, unsigned long extra) {
+    char *text = NULL;
+    char *line;
+    int rc = 0;
+    (void)ctx;
+    if (read_file_text("/etc/fstab", &text) != 0 || !text) {
+        lb_puts_fd(ctx->fd_err, "mount: cannot read /etc/fstab\n");
+        return 1;
+    }
+    line = text;
+    while (line && *line) {
+        char *nl = strchr(line, '\n');
+        char dev[256], dir[256], type[64], opts[256];
+        char src[LB_PATH_MAX], dst[LB_PATH_MAX];
+        char data[256];
+        unsigned long flags;
+        if (nl) *nl = 0;
+        while (*line == ' ' || *line == '\t') line++;
+        if (*line && *line != '#') {
+            if (sscanf(line, "%255s %255s %63s %255s", dev, dir, type, opts) == 4) {
+                if ((!only_type || !only_type[0] || strcmp(only_type, type) == 0) &&
+                    strstr(opts, "noauto") == NULL) {
+                    if (resolve_path(ctx, dev, src, sizeof(src)) == 0 &&
+                        resolve_path(ctx, dir, dst, sizeof(dst)) == 0) {
+                        flags = mount_flags(opts, data, sizeof(data)) | extra;
+                        if (strchr(dev, '/') == NULL && strchr(dev, '\\') == NULL)
+                            snprintf(src, sizeof(src), "%s", dev);
+                        if (mount_one(src, dst, type, flags, data) != 0) {
+                            fail_cmd(ctx, "mount");
+                            rc = 1;
+                        }
+                    } else {
+                        rc = 1;
+                    }
+                }
+            }
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    free(text);
+    return rc;
+}
+
 int lb_applet_mount(lb_ctx_t *ctx, int argc, char **argv) {
     const char *type = "";
     const char *opts = "";
     int i = 1;
+    int all = 0;
+    int readonly = 0;
     char src[LB_PATH_MAX], dst[LB_PATH_MAX];
     char data[256];
     unsigned long flags;
@@ -58,8 +118,11 @@ int lb_applet_mount(lb_ctx_t *ctx, int argc, char **argv) {
     for (; i < argc; i++) {
         if (strcmp(argv[i], "-t") == 0 && i + 1 < argc) type = argv[++i];
         else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) opts = argv[++i];
+        else if (strcmp(argv[i], "-a") == 0) all = 1;
+        else if (strcmp(argv[i], "-r") == 0) readonly = 1;
         else break;
     }
+    if (all) return mount_all(ctx, type, readonly ? 1UL : 0UL);
     if (i + 1 >= argc) {
         lb_puts_fd(ctx->fd_err, "mount: need device and directory\n");
         return 1;
@@ -67,10 +130,11 @@ int lb_applet_mount(lb_ctx_t *ctx, int argc, char **argv) {
     if (resolve_path(ctx, argv[i], src, sizeof(src)) != 0) return 1;
     if (resolve_path(ctx, argv[i + 1], dst, sizeof(dst)) != 0) return 1;
     flags = mount_flags(opts, data, sizeof(data));
+    if (readonly) flags |= 1;
     if (strchr(argv[i], '/') == NULL && strchr(argv[i], '\\') == NULL) {
         snprintf(src, sizeof(src), "%s", argv[i]);
     }
-    if (lb_mount(src, dst, type, flags, data) != 0) return fail_cmd(ctx, "mount");
+    if (mount_one(src, dst, type, flags, data) != 0) return fail_cmd(ctx, "mount");
     return 0;
 }
 
@@ -104,6 +168,7 @@ int lb_applet_chroot(lb_ctx_t *ctx, int argc, char **argv) {
     if (resolve_path(ctx, argv[1], path, sizeof(path)) != 0) return 1;
     if (lb_chroot(path) != 0) return fail_cmd(ctx, "chroot");
     lb_chdir_path("/");
+    snprintf(ctx->cwd, sizeof(ctx->cwd), "/");
     return run_after_root(ctx, argc, argv, 2);
 }
 
@@ -137,6 +202,7 @@ int lb_applet_switch_root(lb_ctx_t *ctx, int argc, char **argv) {
     if (lb_chdir_path(root) != 0) return fail_cmd(ctx, "switch_root");
     if (lb_chroot(".") != 0) return fail_cmd(ctx, "switch_root");
     lb_chdir_path("/");
+    snprintf(ctx->cwd, sizeof(ctx->cwd), "/");
     return run_after_root(ctx, argc, argv, 2);
 }
 
@@ -299,43 +365,167 @@ static int read_file_text(const char *path, char **out) {
     return data ? 0 : -1;
 }
 
+typedef struct {
+    char action[16];
+    char cmd[256];
+    int pid;
+    int respawn;
+} init_ent_t;
+
+static int spawn_self(const char *self, char **argv, lb_proc_t *proc) {
+    lb_spawn_opts_t opt;
+    memset(&opt, 0, sizeof(opt));
+    opt.argv = (const char *const *)argv;
+    opt.envp = NULL;
+    opt.cwd = NULL;
+    opt.fd_in = -1;
+    opt.fd_out = -1;
+    opt.fd_err = -1;
+    opt.inherit_in = 0;
+    opt.inherit_out = 1;
+    opt.inherit_err = 2;
+    (void)self;
+    return lb_spawn(&opt, proc);
+}
+
+static int start_shell_cmd(const char *self, const char *cmd, int *pid_out) {
+    char *av[5];
+    lb_proc_t proc;
+    av[0] = (char *)self;
+    av[1] = "sh";
+    av[2] = "-c";
+    av[3] = (char *)cmd;
+    av[4] = NULL;
+    if (spawn_self(self, av, &proc) != 0) return -1;
+    if (pid_out) *pid_out = proc.id;
+    return 0;
+}
+
+static int start_shell(const char *self, int *pid_out) {
+    char *av[3];
+    lb_proc_t proc;
+    av[0] = (char *)self;
+    av[1] = "sh";
+    av[2] = NULL;
+    if (spawn_self(self, av, &proc) != 0) return -1;
+    if (pid_out) *pid_out = proc.id;
+    return 0;
+}
+
+static void wait_pid_done(int want) {
+    for (;;) {
+        int pid = 0, status = 0;
+        if (lb_wait_any(&pid, &status) != 0) return;
+        if (pid == want) return;
+    }
+}
+
+static void ask_enter(lb_ctx_t *ctx) {
+    char c;
+    lb_puts_fd(ctx->fd_out, "Please press Enter to activate this console.\n");
+    while (lb_read(ctx->fd_in, &c, 1) == 1) {
+        if (c == '\n') break;
+    }
+}
+
 int lb_applet_init(lb_ctx_t *ctx, int argc, char **argv) {
     char *text = NULL;
+    char self[LB_PATH_MAX];
+    init_ent_t *ents = NULL;
+    int n = 0, cap = 0;
+    int shell_pid = 0;
+    int shell_mode = 0;
     (void)argc;
     (void)argv;
     if (lb_getpid() != 1) {
         lb_puts_fd(ctx->fd_err, "init: must run as PID 1\n");
         return 1;
     }
+    if (lb_self_exe(self, sizeof(self)) != 0) snprintf(self, sizeof(self), "lazybox");
     if (read_file_text("/etc/inittab", &text) == 0 && text) {
         char *line = text;
         while (line && *line) {
             char *nl = strchr(line, '\n');
-            char *cmd;
+            char *p = line;
+            char *fields[4];
+            int fi = 0;
             if (nl) *nl = 0;
-            cmd = line;
-            while (*cmd && *cmd != ':') cmd++;
-            if (*cmd == ':') {
-                cmd++;
-                while (*cmd && *cmd != ':') cmd++;
-                if (*cmd == ':') {
-                    cmd++;
-                    while (*cmd && *cmd != ':') cmd++;
-                    if (*cmd == ':') cmd++;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p && *p != '#') {
+                fields[0] = p;
+                for (fi = 1; fi < 4; fi++) {
+                    char *colon = strchr(fields[fi - 1], ':');
+                    if (!colon) break;
+                    *colon = 0;
+                    fields[fi] = colon + 1;
+                }
+                if (fi == 4 && fields[3][0]) {
+                    init_ent_t *ne;
+                    if (n == cap) {
+                        int nc = cap ? cap * 2 : 8;
+                        ne = realloc(ents, (size_t)nc * sizeof(*ents));
+                        if (!ne) break;
+                        ents = ne;
+                        cap = nc;
+                    }
+                    snprintf(ents[n].action, sizeof(ents[n].action), "%s", fields[2]);
+                    snprintf(ents[n].cmd, sizeof(ents[n].cmd), "%s", fields[3]);
+                    ents[n].pid = 0;
+                    ents[n].respawn = 0;
+                    n++;
                 }
             }
-            if (*cmd) lb_sh_exec_script(ctx, cmd);
             line = nl ? nl + 1 : NULL;
         }
         free(text);
     } else {
-        char *shargv[1];
-        shargv[0] = "sh";
-        lb_exec_argv(ctx, 1, shargv);
+        shell_mode = 1;
+        start_shell(self, &shell_pid);
+    }
+    {
+        int i;
+        for (i = 0; i < n; i++) {
+            int pid = 0;
+            const char *act = ents[i].action;
+            if (strcmp(act, "sysinit") == 0 || strcmp(act, "wait") == 0 || strcmp(act, "bootwait") == 0) {
+                if (start_shell_cmd(self, ents[i].cmd, &pid) == 0) wait_pid_done(pid);
+            } else if (strcmp(act, "once") == 0 || strcmp(act, "boot") == 0) {
+                start_shell_cmd(self, ents[i].cmd, &pid);
+                ents[i].pid = pid;
+            } else if (strcmp(act, "respawn") == 0 || strcmp(act, "askfirst") == 0) {
+                if (strcmp(act, "askfirst") == 0) ask_enter(ctx);
+                start_shell_cmd(self, ents[i].cmd, &pid);
+                ents[i].pid = pid;
+                ents[i].respawn = 1;
+            } else {
+                start_shell_cmd(self, ents[i].cmd, &pid);
+                ents[i].pid = pid;
+            }
+        }
     }
     for (;;) {
         int pid = 0, status = 0;
-        if (lb_wait_any(&pid, &status) != 0) lb_sleep_ms(200);
+        int i, restarted = 0;
+        if (lb_wait_any(&pid, &status) != 0) {
+            lb_sleep_ms(200);
+            if (shell_mode && shell_pid == 0) start_shell(self, &shell_pid);
+            continue;
+        }
+        if (shell_mode && pid == shell_pid) {
+            lb_sleep_ms(200);
+            start_shell(self, &shell_pid);
+            continue;
+        }
+        for (i = 0; i < n; i++) {
+            if (ents[i].respawn && ents[i].pid == pid) {
+                if (strcmp(ents[i].action, "askfirst") == 0) ask_enter(ctx);
+                lb_sleep_ms(100);
+                start_shell_cmd(self, ents[i].cmd, &ents[i].pid);
+                restarted = 1;
+                break;
+            }
+        }
+        (void)restarted;
     }
 }
 
@@ -531,37 +721,80 @@ static int apply_symbolic(unsigned cur, const char *spec, unsigned *out) {
     return 0;
 }
 
+static int chmod_one(lb_ctx_t *ctx, const char *path, const char *spec, int recursive) {
+    unsigned mode = 0;
+    lb_stat_t st;
+    int rc = 0;
+    if (spec[0] >= '0' && spec[0] <= '7') {
+        mode = (unsigned)strtol(spec, NULL, 8);
+    } else {
+        if (lb_stat(path, &st) != 0) {
+            fail_cmd(ctx, "chmod");
+            return 1;
+        }
+        if (apply_symbolic(st.mode, spec, &mode) != 0) {
+            lb_puts_fd(ctx->fd_err, "chmod: invalid mode\n");
+            return 1;
+        }
+    }
+    if (lb_chmod(path, mode) != 0) {
+        fail_cmd(ctx, "chmod");
+        rc = 1;
+    }
+    if (recursive && lb_lstat(path, &st) == 0 && st.is_dir && !st.is_lnk) {
+        lb_dir_t *dir = lb_opendir(path);
+        lb_dirent_t ent;
+        if (!dir) return 1;
+        while (lb_readdir(dir, &ent) == 1) {
+            char child[LB_PATH_MAX];
+            if (lb_path_join(path, ent.name, child, sizeof(child)) != 0) continue;
+            if (chmod_one(ctx, child, spec, 1) != 0) rc = 1;
+        }
+        lb_closedir(dir);
+    }
+    return rc;
+}
+
 int lb_applet_chmod(lb_ctx_t *ctx, int argc, char **argv) {
     int i, rc = 0;
-    if (argc < 3) {
+    int recursive = 0;
+    const char *spec;
+    int start;
+    if (argc >= 2 && strcmp(argv[1], "-R") == 0) recursive = 1;
+    start = recursive ? 3 : 2;
+    spec = recursive ? (argc > 2 ? argv[2] : NULL) : (argc > 1 ? argv[1] : NULL);
+    if (!spec || start >= argc) {
         lb_puts_fd(ctx->fd_err, "chmod: missing operand\n");
         return 1;
     }
-    for (i = 2; i < argc; i++) {
+    for (i = start; i < argc; i++) {
         char path[LB_PATH_MAX];
-        unsigned mode = 0;
         if (resolve_path(ctx, argv[i], path, sizeof(path)) != 0) {
             rc = 1;
             continue;
         }
-        if (argv[1][0] >= '0' && argv[1][0] <= '7') {
-            mode = (unsigned)strtol(argv[1], NULL, 8);
-        } else {
-            lb_stat_t st;
-            if (lb_stat(path, &st) != 0) {
-                rc = 1;
-                fail_cmd(ctx, "chmod");
-                continue;
-            }
-            if (apply_symbolic(st.mode, argv[1], &mode) != 0) {
-                lb_puts_fd(ctx->fd_err, "chmod: invalid mode\n");
-                return 1;
-            }
+        if (chmod_one(ctx, path, spec, recursive) != 0) rc = 1;
+    }
+    return rc;
+}
+
+static int chown_tree(lb_ctx_t *ctx, const char *path, int uid, int gid, int recursive) {
+    lb_stat_t st;
+    int rc = 0;
+    if (lb_chown(path, uid, gid) != 0) {
+        fail_cmd(ctx, "chown");
+        rc = 1;
+    }
+    if (recursive && lb_lstat(path, &st) == 0 && st.is_dir && !st.is_lnk) {
+        lb_dir_t *dir = lb_opendir(path);
+        lb_dirent_t ent;
+        if (!dir) return 1;
+        while (lb_readdir(dir, &ent) == 1) {
+            char child[LB_PATH_MAX];
+            if (lb_path_join(path, ent.name, child, sizeof(child)) != 0) continue;
+            if (chown_tree(ctx, child, uid, gid, 1) != 0) rc = 1;
         }
-        if (lb_chmod(path, mode) != 0) {
-            rc = 1;
-            fail_cmd(ctx, "chmod");
-        }
+        lb_closedir(dir);
     }
     return rc;
 }
@@ -571,24 +804,29 @@ int lb_applet_chown(lb_ctx_t *ctx, int argc, char **argv) {
     char spec[128];
     char *colon;
     int i, rc = 0;
-    if (argc < 3) return 1;
-    snprintf(spec, sizeof(spec), "%s", argv[1]);
+    int recursive = 0;
+    int spec_i = 1;
+    int start = 2;
+    if (argc >= 2 && strcmp(argv[1], "-R") == 0) {
+        recursive = 1;
+        spec_i = 2;
+        start = 3;
+    }
+    if (argc <= start) return 1;
+    snprintf(spec, sizeof(spec), "%s", argv[spec_i]);
     colon = strchr(spec, ':');
     if (colon) {
         *colon = 0;
         if (colon[1] && lb_lookup_group(colon + 1, &gid) != 0) return fail_cmd(ctx, "chown");
     }
     if (spec[0] && lb_lookup_user(spec, &uid, colon ? NULL : NULL) != 0) return fail_cmd(ctx, "chown");
-    for (i = 2; i < argc; i++) {
+    for (i = start; i < argc; i++) {
         char path[LB_PATH_MAX];
         if (resolve_path(ctx, argv[i], path, sizeof(path)) != 0) {
             rc = 1;
             continue;
         }
-        if (lb_chown(path, uid, gid) != 0) {
-            rc = 1;
-            fail_cmd(ctx, "chown");
-        }
+        if (chown_tree(ctx, path, uid, gid, recursive) != 0) rc = 1;
     }
     return rc;
 }

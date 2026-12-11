@@ -84,12 +84,46 @@ static int buf_add(buf_t *b, const char *s, size_t n) {
     return 0;
 }
 
-static int grep_stream(lb_ctx_t *ctx, int fd, regex_t *re, int icase, int inv, int number,
+typedef struct {
+    regex_t *re;
+    const char *fixed;
+    int icase;
+    int inv;
+    int number;
+    int quiet;
+    int count_only;
+    int list_only;
+    int hits;
+} grep_opt_t;
+
+static int grep_hit(grep_opt_t *g, const char *line) {
+    if (g->fixed) {
+        const char *p = line;
+        size_t n = strlen(g->fixed);
+        if (n == 0) return 1;
+        if (!g->icase) return strstr(line, g->fixed) != NULL;
+        for (; *p; p++) {
+            size_t i = 0;
+            while (i < n && p[i]) {
+                char a = p[i], b = g->fixed[i];
+                if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+                if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+                if (a != b) break;
+                i++;
+            }
+            if (i == n) return 1;
+        }
+        return 0;
+    }
+    return regexec(g->re, line, 0, NULL, 0) == 0;
+}
+
+static int grep_stream(lb_ctx_t *ctx, int fd, grep_opt_t *g, int inv, int number,
                        const char *label, int show_name, int *matched) {
     buf_t acc = {0};
     char tmp[4096];
     int lineno = 0;
-    (void)icase;
+    g->hits = 0;
     for (;;) {
         int r = lb_read(fd, tmp, sizeof(tmp));
         char *nl;
@@ -114,21 +148,24 @@ static int grep_stream(lb_ctx_t *ctx, int fd, regex_t *re, int icase, int inv, i
             line[linelen] = 0;
             if (linelen && line[linelen - 1] == '\r') line[linelen - 1] = 0;
             lineno++;
-            hit = regexec(re, line, 0, NULL, 0) == 0;
+            hit = grep_hit(g, line);
             if (inv) hit = !hit;
             if (hit) {
                 char prefix[64];
                 *matched = 1;
-                if (show_name) {
-                    lb_puts_fd(ctx->fd_out, label);
-                    lb_puts_fd(ctx->fd_out, ":");
+                g->hits++;
+                if (!g->quiet && !g->count_only && !g->list_only) {
+                    if (show_name) {
+                        lb_puts_fd(ctx->fd_out, label);
+                        lb_puts_fd(ctx->fd_out, ":");
+                    }
+                    if (number) {
+                        snprintf(prefix, sizeof(prefix), "%d:", lineno);
+                        lb_puts_fd(ctx->fd_out, prefix);
+                    }
+                    lb_puts_fd(ctx->fd_out, line);
+                    lb_puts_fd(ctx->fd_out, "\n");
                 }
-                if (number) {
-                    snprintf(prefix, sizeof(prefix), "%d:", lineno);
-                    lb_puts_fd(ctx->fd_out, prefix);
-                }
-                lb_puts_fd(ctx->fd_out, line);
-                lb_puts_fd(ctx->fd_out, "\n");
             }
             free(line);
             rest = acc.len - linelen - 1;
@@ -141,39 +178,111 @@ static int grep_stream(lb_ctx_t *ctx, int fd, regex_t *re, int icase, int inv, i
     if (acc.len) {
         int hit;
         lineno++;
-        hit = regexec(re, acc.data, 0, NULL, 0) == 0;
+        hit = grep_hit(g, acc.data);
         if (inv) hit = !hit;
         if (hit) {
             char prefix[64];
             *matched = 1;
-            if (show_name) {
-                lb_puts_fd(ctx->fd_out, label);
-                lb_puts_fd(ctx->fd_out, ":");
+            g->hits++;
+            if (!g->quiet && !g->count_only && !g->list_only) {
+                if (show_name) {
+                    lb_puts_fd(ctx->fd_out, label);
+                    lb_puts_fd(ctx->fd_out, ":");
+                }
+                if (number) {
+                    snprintf(prefix, sizeof(prefix), "%d:", lineno);
+                    lb_puts_fd(ctx->fd_out, prefix);
+                }
+                lb_puts_fd(ctx->fd_out, acc.data);
+                lb_puts_fd(ctx->fd_out, "\n");
             }
-            if (number) {
-                snprintf(prefix, sizeof(prefix), "%d:", lineno);
-                lb_puts_fd(ctx->fd_out, prefix);
-            }
-            lb_puts_fd(ctx->fd_out, acc.data);
-            lb_puts_fd(ctx->fd_out, "\n");
         }
     }
     free(acc.data);
     return 0;
 }
 
+static int grep_one_file(lb_ctx_t *ctx, grep_opt_t *go, int inv, int number, const char *shown,
+                         const char *path, int show_name, int *matched, int many) {
+    int fd = lb_open(path, LB_O_RDONLY, 0);
+    int src;
+    int before;
+    if (fd < 0) {
+        char line[LB_PATH_MAX + 64];
+        snprintf(line, sizeof(line), "grep: %s: %s\n", shown, lb_last_error());
+        lb_puts_fd(ctx->fd_err, line);
+        return 2;
+    }
+    before = *matched;
+    src = grep_stream(ctx, fd, go, inv, number, shown, show_name, matched);
+    lb_close(fd);
+    if (src) return src;
+    if (go->count_only && !go->quiet) {
+        char line[LB_PATH_MAX + 32];
+        if (many) snprintf(line, sizeof(line), "%s:%d\n", shown, go->hits);
+        else snprintf(line, sizeof(line), "%d\n", go->hits);
+        lb_puts_fd(ctx->fd_out, line);
+    }
+    if (go->list_only && !go->quiet && *matched && go->hits) {
+        lb_puts_fd(ctx->fd_out, shown);
+        lb_puts_fd(ctx->fd_out, "\n");
+    }
+    (void)before;
+    return 0;
+}
+
+static int grep_tree(lb_ctx_t *ctx, grep_opt_t *go, int inv, int number, const char *shown,
+                     const char *path, int *matched, int *rc) {
+    lb_stat_t st;
+    if (lb_stat(path, &st) != 0) {
+        *rc = 2;
+        return 0;
+    }
+    if (st.is_dir) {
+        lb_dir_t *dir = lb_opendir(path);
+        lb_dirent_t ent;
+        if (!dir) {
+            *rc = 2;
+            return 0;
+        }
+        while (lb_readdir(dir, &ent) == 1) {
+            char child[LB_PATH_MAX];
+            char shown_child[LB_PATH_MAX];
+            if (lb_path_join(path, ent.name, child, sizeof(child)) != 0) continue;
+            snprintf(shown_child, sizeof(shown_child), "%s/%s", shown, ent.name);
+            grep_tree(ctx, go, inv, number, shown_child, child, matched, rc);
+            if (go->quiet && *matched) {
+                lb_closedir(dir);
+                return 0;
+            }
+        }
+        lb_closedir(dir);
+        return 0;
+    }
+    if (grep_one_file(ctx, go, inv, number, shown, path, 1, matched, 1) != 0) *rc = 2;
+    return 0;
+}
+
 int lb_applet_grep(lb_ctx_t *ctx, int argc, char **argv) {
     lb_getopt_t g;
-    int opt, icase = 0, inv = 0, number = 0;
+    int opt, icase = 0, inv = 0, number = 0, recursive = 0, extended = 0, fixed = 0;
     int matched = 0, rc, files, i;
     regex_t re;
     int flags = REG_NEWLINE;
     const char *pat;
-    lb_getopt_init(&g, argc, argv, "inv");
+    grep_opt_t go;
+    lb_getopt_init(&g, argc, argv, "invrEcFclq");
+    memset(&go, 0, sizeof(go));
     while ((opt = lb_getopt_next(&g)) != -1) {
         if (opt == 'i') icase = 1;
         else if (opt == 'n') number = 1;
         else if (opt == 'v') inv = 1;
+        else if (opt == 'r') recursive = 1;
+        else if (opt == 'E') extended = 1;
+        else if (opt == 'F') fixed = 1;
+        else if (opt == 'c') go.count_only = 1;
+        else if (opt == 'l') go.list_only = 1;
+        else if (opt == 'q') go.quiet = 1;
         else {
             lb_puts_fd(ctx->fd_err, "grep: invalid option\n");
             return 2;
@@ -184,40 +293,53 @@ int lb_applet_grep(lb_ctx_t *ctx, int argc, char **argv) {
         return 2;
     }
     pat = argv[g.optind++];
-    if (icase) flags |= REG_ICASE;
-    if (regcomp(&re, pat, flags) != 0) {
-        lb_puts_fd(ctx->fd_err, "grep: invalid pattern\n");
-        return 2;
+    go.icase = icase;
+    go.inv = inv;
+    go.number = number;
+    go.re = &re;
+    if (fixed) go.fixed = pat;
+    else {
+        if (icase) flags |= REG_ICASE;
+        if (extended) flags |= REG_EXTENDED;
+        if (regcomp(&re, pat, flags) != 0) {
+            lb_puts_fd(ctx->fd_err, "grep: invalid pattern\n");
+            return 2;
+        }
     }
     files = argc - g.optind;
-    if (files <= 0) {
-        rc = grep_stream(ctx, ctx->fd_in, &re, icase, inv, number, "", 0, &matched);
-        regfree(&re);
+    if (files <= 0 && !recursive) {
+        rc = grep_stream(ctx, ctx->fd_in, &go, inv, number, "", 0, &matched);
+        if (!fixed) regfree(&re);
         if (rc) return rc;
+        if (go.count_only && !go.quiet) {
+            char line[32];
+            snprintf(line, sizeof(line), "%d\n", go.hits);
+            lb_puts_fd(ctx->fd_out, line);
+        }
         return matched ? 0 : 1;
     }
     rc = 0;
+    if (files <= 0 && recursive) {
+        char path[LB_PATH_MAX];
+        if (lb_path_resolve(ctx, ".", path, sizeof(path)) == 0)
+            grep_tree(ctx, &go, inv, number, ".", path, &matched, &rc);
+    }
     for (i = g.optind; i < argc; i++) {
         char path[LB_PATH_MAX];
-        int fd;
-        int src;
+        lb_stat_t st;
         if (lb_path_resolve(ctx, argv[i], path, sizeof(path)) != 0) {
             rc = 2;
             continue;
         }
-        fd = lb_open(path, LB_O_RDONLY, 0);
-        if (fd < 0) {
-            char line[LB_PATH_MAX + 64];
-            snprintf(line, sizeof(line), "grep: %s: %s\n", argv[i], lb_last_error());
-            lb_puts_fd(ctx->fd_err, line);
+        if (recursive && lb_stat(path, &st) == 0 && st.is_dir) {
+            grep_tree(ctx, &go, inv, number, argv[i], path, &matched, &rc);
+        } else if (grep_one_file(ctx, &go, inv, number, argv[i], path, files > 1 || recursive, &matched,
+                                 files > 1 || recursive) != 0) {
             rc = 2;
-            continue;
         }
-        src = grep_stream(ctx, fd, &re, icase, inv, number, argv[i], files > 1, &matched);
-        lb_close(fd);
-        if (src) rc = src;
+        if (go.quiet && matched) break;
     }
-    regfree(&re);
+    if (!fixed) regfree(&re);
     if (rc) return rc;
     return matched ? 0 : 1;
 }

@@ -48,20 +48,99 @@ static void print_help(void) {
     lb_puts_fd(1, "       lazybox sh file [args...]\n");
     lb_puts_fd(1, "       lazybox file\n");
     lb_puts_fd(1, "       lazybox --list\n");
+    lb_puts_fd(1, "       lazybox --install dir\n");
     lb_puts_fd(1, "       lazybox --help\n");
     lb_puts_fd(1, "applets:\n");
     print_applets(1);
 }
 
+static int run_named_shell(int argc, char **argv) {
+    lb_shell_t *sh;
+    char **av;
+    int code = 0;
+    int i;
+    av = calloc((size_t)argc + 1, sizeof(char *));
+    if (!av) return 1;
+    av[0] = "sh";
+    for (i = 1; i < argc; i++) av[i] = argv[i];
+    if (argc >= 2 && strcmp(argv[1], "-c") == 0 && argc < 3) {
+        lb_puts_fd(2, "lazybox: sh -c needs a command\n");
+        free(av);
+        return 2;
+    }
+    sh = lb_shell_new(NULL);
+    if (!sh) {
+        free(av);
+        return 1;
+    }
+    lb_shell_run_argv(sh, argc, av, &code);
+    lb_shell_free(sh);
+    free(av);
+    return code;
+}
+
+static int install_links(const char *dir) {
+    char self[LB_PATH_MAX];
+    char dest[LB_PATH_MAX];
+    int i, n;
+    lb_stat_t st;
+    if (lb_stat(dir, &st) != 0) {
+        if (lb_mkdir(dir) != 0) {
+            lb_puts_fd(2, "lazybox: cannot create install directory\n");
+            return 1;
+        }
+    } else if (!st.is_dir) {
+        lb_puts_fd(2, "lazybox: install path is not a directory\n");
+        return 1;
+    }
+    if (lb_self_exe(self, sizeof(self)) != 0) {
+        lb_puts_fd(2, "lazybox: cannot find executable\n");
+        return 1;
+    }
+    n = lb_applet_count();
+    for (i = -2; i < n; i++) {
+        const char *name = i == -2 ? "sh" : (i == -1 ? "init" : lb_applet_name(i));
+        int pass;
+        if (!name) continue;
+        for (pass = 0; pass < 2; pass++) {
+            if (pass == 0) snprintf(dest, sizeof(dest), "%s/%s", dir, name);
+            else snprintf(dest, sizeof(dest), "%s/%s.exe", dir, name);
+            lb_unlink(dest);
+            if (lb_link(self, dest) != 0 && lb_symlink(self, dest) != 0) {
+                lb_puts_fd(2, "lazybox: cannot install ");
+                lb_puts_fd(2, name);
+                lb_puts_fd(2, "\n");
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *bn;
     char name[256];
+    const char *shell_name;
     lb_pal_init();
     lb_pal_set_binary_stdio();
     bn = base_name(argc > 0 ? argv[0] : "lazybox");
     strip_exe(name, sizeof(name), bn);
+    shell_name = name[0] == '-' ? name + 1 : name;
+    if (strcmp(shell_name, "sh") == 0 || strcmp(shell_name, "ash") == 0) {
+        return run_named_shell(argc, argv);
+    }
+    if (strcmp(shell_name, "init") == 0) {
+        return lb_applet_run("init", argc, argv, 0, 1, 2);
+    }
     if (lb_applet_known(name) && strcmp(name, "lazybox") != 0 && strcmp(name, "busybox") != 0) {
         return lb_applet_run(name, argc, argv, 0, 1, 2);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--install") == 0) {
+        if (argc < 3) {
+            lb_puts_fd(2, "lazybox: --install needs a directory\n");
+            return 2;
+        }
+        return install_links(argv[2]);
     }
     if (argc >= 2 && strcmp(argv[1], "--applet") == 0) {
         if (argc < 3) {

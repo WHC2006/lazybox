@@ -77,6 +77,15 @@ static const lb_applet_ent_t applets[] = {
     {"ip", lb_applet_ip},
     {"udhcpc", lb_applet_udhcpc},
     {"ping", lb_applet_ping},
+    {"dd", lb_applet_dd},
+    {"df", lb_applet_df},
+    {"stat", lb_applet_stat},
+    {"readlink", lb_applet_readlink},
+    {"realpath", lb_applet_realpath},
+    {"mktemp", lb_applet_mktemp},
+    {"id", lb_applet_id},
+    {"whoami", lb_applet_whoami},
+    {"tty", lb_applet_tty},
 };
 
 const lb_applet_ent_t *lb_applet_lookup(const char *name) {

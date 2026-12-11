@@ -192,6 +192,15 @@ int lb_applet_ifconfig(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_ip(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_udhcpc(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_ping(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_dd(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_df(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_stat(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_readlink(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_realpath(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_mktemp(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_id(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_whoami(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_tty(lb_ctx_t *ctx, int argc, char **argv);
 int lb_exec_argv(lb_ctx_t *ctx, int argc, char **argv);
 
 int lb_write_all(int fd, const void *buf, size_t n);

@@ -448,8 +448,13 @@ int lb_applet_run(const char *name, int argc, char **argv, int fd_in, int fd_out
     if (!ap) return 127;
     memset(&ctx, 0, sizeof(ctx));
     if (lb_getcwd(ctx.cwd, sizeof(ctx.cwd)) != 0) return 1;
+    if (lb_vars_load(&ctx) != 0) return 1;
     ctx.fd_in = fd_in;
     ctx.fd_out = fd_out;
     ctx.fd_err = fd_err;
-    return ap->fn(&ctx, argc, argv);
+    {
+        int rc = ap->fn(&ctx, argc, argv);
+        lb_vars_free(&ctx);
+        return rc;
+    }
 }

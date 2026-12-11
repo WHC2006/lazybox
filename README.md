@@ -10,7 +10,7 @@ License: MIT. See [LICENSE](LICENSE). Vendored TRE keeps its own notices under `
 make                 # lazybox and liblazybox.a
 make windows         # lazybox.exe and liblazybox-win.a via x86_64-w64-mingw32-gcc
 make android         # lazybox-android and liblazybox-android.a when the NDK is present
-make check           # slice, stage1, p1, p2, stage2, embed, shell, and sys tests on the host
+make check           # slice, stage1, p1, p2, stage2, embed, shell, sys, and sysshell tests on the host
 ```
 
 ```sh
@@ -19,7 +19,7 @@ LB_RUN=wine sh tests/slice.sh ./lazybox.exe
 LB_RUN=wine sh tests/shell.sh ./lazybox.exe
 ```
 
-`make check` builds the host binary and library, then runs `tests/slice.sh`, `tests/stage1.sh`, `tests/p1.sh`, `tests/p2.sh`, `tests/stage2.sh`, `tests/embed.sh`, `tests/shell.sh`, and `tests/sys.sh`.
+`make check` builds the host binary and library, then runs `tests/slice.sh`, `tests/stage1.sh`, `tests/p1.sh`, `tests/p2.sh`, `tests/stage2.sh`, `tests/embed.sh`, `tests/shell.sh`, `tests/sys.sh`, and `tests/sysshell.sh`.
 
 ## Invocation
 
@@ -61,7 +61,11 @@ Applets:
 `mount`, `umount`, `chroot`, `pivot_root`, `switch_root`, `mknod`, `insmod`, `modprobe`, `rmmod`, `losetup`, `sync`,
 `init`, `ps`, `kill`, `killall`, `pidof`, `reboot`, `poweroff`, `halt`, `dmesg`,
 `chmod`, `chown`, `chgrp`, `ln`, `hostname`, `free`, `uptime`,
-`ifconfig`, `ip`, `udhcpc`, `ping`.
+`ifconfig`, `ip`, `udhcpc`, `ping`,
+`dd`, `df`, `stat`, `readlink`, `realpath`, `mktemp`, `id`, `whoami`, `tty`.
+
+`lazybox --install DIR` creates `sh`, `init`, and command links in `DIR`.
+A binary named `sh`, `-sh`, `ash`, or `-ash` starts the shell. A binary named `init` runs `init`.
 
 `awk` is a practical subset: fields and `NF`/`NR`, arithmetic, comparisons, `&&`/`||`/`!`,
 string concatenation, `~`/`!~` and `/re/` patterns, string and number functions

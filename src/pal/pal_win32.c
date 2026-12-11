@@ -173,6 +173,10 @@ static void fill_from_attr(DWORD attr, DWORD size_hi, DWORD size_lo, FILETIME mt
     st->mode = st->is_dir ? LB_S_IFDIR : (link ? LB_S_IFLNK : LB_S_IFREG);
     st->mode |= st->readonly ? 0444 : 0666;
     if (st->is_dir) st->mode |= 0111;
+    st->ino = 0;
+    st->nlink = 1;
+    st->uid = 0;
+    st->gid = 0;
 }
 
 static int stat_common(const char *path, lb_stat_t *st, int follow) {
@@ -897,7 +901,8 @@ int lb_symlink(const char *target, const char *name) {
     }
     attr = GetFileAttributesW(a);
     if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) flags |= 1;
-    ok = CreateSymbolicLinkW(b, a, flags);
+    ok = CreateSymbolicLinkW(b, a, flags & ~0x2u);
+    if (!ok) ok = CreateSymbolicLinkW(b, a, flags);
     free(a);
     free(b);
     if (!ok) {
@@ -1003,3 +1008,133 @@ int lb_ping(const char *host, int count, char *out, size_t n) {
     return win_unsupported();
 }
 int lb_wait_any(int *pid, int *status) { (void)pid; (void)status; return win_unsupported(); }
+
+int lb_self_exe(char *buf, size_t n) {
+    wchar_t w[LB_PATH_MAX];
+    char *u;
+    DWORD got = GetModuleFileNameW(NULL, w, LB_PATH_MAX);
+    if (got == 0 || got >= LB_PATH_MAX) {
+        set_err("cannot find executable");
+        return -1;
+    }
+    u = wide_to_utf8(w);
+    if (!u) return -1;
+    snprintf(buf, n, "%s", u);
+    free(u);
+    return 0;
+}
+
+int lb_readlink(const char *path, char *buf, size_t n) {
+    wchar_t *w;
+    HANDLE h;
+    unsigned char raw[16384];
+    DWORD got = 0;
+    typedef struct {
+        ULONG ReparseTag;
+        USHORT ReparseDataLength;
+        USHORT Reserved;
+        USHORT SubstituteNameOffset;
+        USHORT SubstituteNameLength;
+        USHORT PrintNameOffset;
+        USHORT PrintNameLength;
+        ULONG Flags;
+        WCHAR PathBuffer[1];
+    } lb_reparse_t;
+    lb_reparse_t *rp = (lb_reparse_t *)raw;
+    WCHAR *name;
+    int chars;
+    char *u;
+    if (wide_path(path, &w) != 0) return -1;
+    h = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) {
+        set_err("readlink failed");
+        return -1;
+    }
+    if (!DeviceIoControl(h, 0x000900A8, NULL, 0, raw, sizeof(raw), &got, NULL)) {
+        CloseHandle(h);
+        set_err("readlink failed");
+        return -1;
+    }
+    CloseHandle(h);
+    name = (WCHAR *)((char *)rp->PathBuffer + rp->PrintNameOffset);
+    chars = rp->PrintNameLength / (int)sizeof(WCHAR);
+    if (chars <= 0) {
+        name = (WCHAR *)((char *)rp->PathBuffer + rp->SubstituteNameOffset);
+        chars = rp->SubstituteNameLength / (int)sizeof(WCHAR);
+    }
+    if (chars < 0) chars = 0;
+    {
+        WCHAR tmp[LB_PATH_MAX];
+        if (chars >= LB_PATH_MAX) chars = LB_PATH_MAX - 1;
+        memcpy(tmp, name, (size_t)chars * sizeof(WCHAR));
+        tmp[chars] = 0;
+        u = wide_to_utf8(tmp);
+    }
+    if (!u) return -1;
+    snprintf(buf, n, "%s", u);
+    free(u);
+    for (got = 0; buf[got]; got++) {
+        if (buf[got] == '\\') buf[got] = '/';
+    }
+    return 0;
+}
+
+int lb_realpath(const char *path, char *buf, size_t n) {
+    wchar_t *w;
+    wchar_t full[LB_PATH_MAX];
+    char *u;
+    DWORD got;
+    if (wide_path(path, &w) != 0) return -1;
+    got = GetFullPathNameW(w, LB_PATH_MAX, full, NULL);
+    free(w);
+    if (got == 0 || got >= LB_PATH_MAX) {
+        set_err("realpath failed");
+        return -1;
+    }
+    u = wide_to_utf8(full);
+    if (!u) return -1;
+    snprintf(buf, n, "%s", u);
+    free(u);
+    for (got = 0; buf[got]; got++) {
+        if (buf[got] == '\\') buf[got] = '/';
+    }
+    return 0;
+}
+
+int lb_fs_usage(const char *path, unsigned long *total_kb, unsigned long *avail_kb) {
+    wchar_t *w;
+    ULARGE_INTEGER avail, total, freeb;
+    if (wide_path(path, &w) != 0) return -1;
+    if (!GetDiskFreeSpaceExW(w, &avail, &total, &freeb)) {
+        free(w);
+        set_err("df failed");
+        return -1;
+    }
+    free(w);
+    if (total_kb) *total_kb = (unsigned long)(total.QuadPart / 1024);
+    if (avail_kb) *avail_kb = (unsigned long)(avail.QuadPart / 1024);
+    return 0;
+}
+
+int lb_identity(int *uid, int *euid, int *gid, int *egid, char *user, size_t n) {
+    DWORD len = (DWORD)n;
+    if (uid) *uid = 0;
+    if (euid) *euid = 0;
+    if (gid) *gid = 0;
+    if (egid) *egid = 0;
+    if (user && n) {
+        if (!GetUserNameA(user, &len)) snprintf(user, n, "user");
+    }
+    return 0;
+}
+
+int lb_ttyname(int fd, char *buf, size_t n) {
+    if (!_isatty(fd)) {
+        set_err("not a tty");
+        return -1;
+    }
+    snprintf(buf, n, "CON");
+    return 0;
+}

@@ -63,6 +63,13 @@ static int print_one(lb_ctx_t *ctx, const char *path, const char *name, int long
     }
     fmt_mode(&st, mode);
     fmt_time(st.mtime, when, sizeof(when));
+    if (st.is_lnk) {
+        char target[LB_PATH_MAX];
+        if (lb_readlink(path, target, sizeof(target)) == 0) {
+            snprintf(line, sizeof(line), "%s %lld %s %s -> %s\n", mode, (long long)st.size, when, name, target);
+            return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
+        }
+    }
     snprintf(line, sizeof(line), "%s %lld %s %s\n", mode, (long long)st.size, when, name);
     return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
 }
@@ -471,9 +478,13 @@ typedef struct {
     int type; /* 0 any, 1 file, 2 dir */
     regex_t *re;
     const char *shown_root;
+    int maxdepth;
+    int depth;
+    char **exec_argv;
+    int exec_argc;
 } find_opt_t;
 
-static int find_walk(lb_ctx_t *ctx, const char *real, const char *shown, find_opt_t *opt) {
+static int find_walk(lb_ctx_t *ctx, const char *real, const char *shown, find_opt_t *opt, int depth) {
     lb_stat_t st;
     const char *base = base_name(shown);
     int match = 1;
@@ -483,10 +494,31 @@ static int find_walk(lb_ctx_t *ctx, const char *real, const char *shown, find_op
     if (opt->type == 2 && !st.is_dir) match = 0;
     if (opt->re && regexec(opt->re, shown, 0, NULL, 0) != 0) match = 0;
     if (match) {
-        lb_puts_fd(ctx->fd_out, shown);
-        lb_puts_fd(ctx->fd_out, "\n");
+        if (opt->exec_argc > 0) {
+            char **av = calloc((size_t)opt->exec_argc + 1, sizeof(char *));
+            char **owned = calloc((size_t)opt->exec_argc + 1, sizeof(char *));
+            int i;
+            if (av && owned) {
+                for (i = 0; i < opt->exec_argc; i++) {
+                    if (strcmp(opt->exec_argv[i], "{}") == 0) {
+                        owned[i] = malloc(strlen(shown) + 1);
+                        if (owned[i]) strcpy(owned[i], shown);
+                        av[i] = owned[i];
+                    } else {
+                        av[i] = opt->exec_argv[i];
+                    }
+                }
+                lb_exec_argv(ctx, opt->exec_argc, av);
+                for (i = 0; i < opt->exec_argc; i++) free(owned[i]);
+            }
+            free(av);
+            free(owned);
+        } else {
+            lb_puts_fd(ctx->fd_out, shown);
+            lb_puts_fd(ctx->fd_out, "\n");
+        }
     }
-    if (st.is_dir && !st.is_lnk) {
+    if (st.is_dir && !st.is_lnk && (opt->maxdepth < 0 || depth < opt->maxdepth)) {
         lb_dir_t *dir = lb_opendir(real);
         lb_dirent_t ent;
         if (!dir) return 1;
@@ -496,7 +528,7 @@ static int find_walk(lb_ctx_t *ctx, const char *real, const char *shown, find_op
             if (lb_path_join(real, ent.name, child_real, sizeof(child_real)) != 0) continue;
             if (snprintf(child_shown, sizeof(child_shown), "%s/%s", shown, ent.name) >= (int)sizeof(child_shown))
                 continue;
-            find_walk(ctx, child_real, child_shown, opt);
+            find_walk(ctx, child_real, child_shown, opt, depth + 1);
         }
         lb_closedir(dir);
     }
@@ -510,10 +542,25 @@ int lb_applet_find(lb_ctx_t *ctx, int argc, char **argv) {
     regex_t re;
     char real[LB_PATH_MAX];
     memset(&opt, 0, sizeof(opt));
+    opt.maxdepth = -1;
     if (i < argc && argv[i][0] != '-') start = argv[i++];
     while (i < argc) {
         if (strcmp(argv[i], "-name") == 0 && i + 1 < argc) {
             opt.name_pat = argv[++i];
+        } else if (strcmp(argv[i], "-maxdepth") == 0 && i + 1 < argc) {
+            opt.maxdepth = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "-exec") == 0) {
+            int start_exec = i + 1;
+            int end_exec = start_exec;
+            while (end_exec < argc && strcmp(argv[end_exec], ";") != 0) end_exec++;
+            if (end_exec >= argc || end_exec == start_exec) {
+                lb_puts_fd(ctx->fd_err, "find: -exec needs a command ending with ;\n");
+                if (opt.re) regfree(&re);
+                return 1;
+            }
+            opt.exec_argv = argv + start_exec;
+            opt.exec_argc = end_exec - start_exec;
+            i = end_exec;
         } else if (strcmp(argv[i], "-type") == 0 && i + 1 < argc) {
             i++;
             if (strcmp(argv[i], "f") == 0) opt.type = 1;
@@ -539,7 +586,7 @@ int lb_applet_find(lb_ctx_t *ctx, int argc, char **argv) {
         if (opt.re) regfree(&re);
         return 1;
     }
-    find_walk(ctx, real, start, &opt);
+    find_walk(ctx, real, start, &opt, 0);
     if (opt.re) regfree(&re);
     return 0;
 }

@@ -102,6 +102,10 @@ static void fill_stat(const struct stat *st, lb_stat_t *out) {
     out->is_lnk = S_ISLNK(st->st_mode);
     out->is_reg = S_ISREG(st->st_mode);
     out->readonly = (st->st_mode & 0222) == 0;
+    out->ino = (int64_t)st->st_ino;
+    out->nlink = (int)st->st_nlink;
+    out->uid = (int)st->st_uid;
+    out->gid = (int)st->st_gid;
 }
 
 int lb_stat(const char *path, lb_stat_t *st) {
@@ -454,6 +458,7 @@ int lb_thread_join(lb_thread_t *thread) {
 }
 
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <pwd.h>
 #include <grp.h>
@@ -574,7 +579,7 @@ int lb_chroot(const char *path) {
 
 #ifdef __linux__
 int lb_mount(const char *src, const char *dst, const char *fstype, unsigned long flags, const char *data) {
-    if (mount(src, dst, fstype && fstype[0] ? fstype : "auto", flags, data) != 0) {
+    if (mount(src, dst, fstype && fstype[0] ? fstype : "ext4", flags, data) != 0) {
         set_err(strerror(errno));
         return -1;
     }
@@ -1243,6 +1248,73 @@ int lb_ping(const char *host, int count, char *out, size_t n) {
     close(fd);
     freeaddrinfo(res);
     return ok ? 0 : -1;
+}
+
+int lb_self_exe(char *buf, size_t n) {
+    ssize_t r = readlink("/proc/self/exe", buf, n ? n - 1 : 0);
+    if (r < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    buf[r] = 0;
+    return 0;
+}
+
+int lb_readlink(const char *path, char *buf, size_t n) {
+    ssize_t r;
+    if (!buf || n == 0) return -1;
+    r = readlink(path, buf, n - 1);
+    if (r < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    buf[r] = 0;
+    return 0;
+}
+
+int lb_realpath(const char *path, char *buf, size_t n) {
+    char tmp[LB_PATH_MAX];
+    if (!realpath(path, tmp)) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    snprintf(buf, n, "%s", tmp);
+    return 0;
+}
+
+int lb_fs_usage(const char *path, unsigned long *total_kb, unsigned long *avail_kb) {
+    struct statvfs sv;
+    if (statvfs(path, &sv) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (total_kb) *total_kb = (unsigned long)((sv.f_blocks * sv.f_frsize) / 1024);
+    if (avail_kb) *avail_kb = (unsigned long)((sv.f_bavail * sv.f_frsize) / 1024);
+    return 0;
+}
+
+int lb_identity(int *uid, int *euid, int *gid, int *egid, char *user, size_t n) {
+    struct passwd *pw;
+    if (uid) *uid = (int)getuid();
+    if (euid) *euid = (int)geteuid();
+    if (gid) *gid = (int)getgid();
+    if (egid) *egid = (int)getegid();
+    if (user && n) {
+        pw = getpwuid(geteuid());
+        if (pw && pw->pw_name) snprintf(user, n, "%s", pw->pw_name);
+        else snprintf(user, n, "%d", (int)geteuid());
+    }
+    return 0;
+}
+
+int lb_ttyname(int fd, char *buf, size_t n) {
+    char *name = ttyname(fd);
+    if (!name) {
+        set_err("not a tty");
+        return -1;
+    }
+    snprintf(buf, n, "%s", name);
+    return 0;
 }
 
 int lb_wait_any(int *pid, int *status) {

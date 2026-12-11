@@ -31,6 +31,10 @@ typedef struct {
     int is_lnk;
     int is_reg;
     int readonly;
+    int64_t ino;
+    int nlink;
+    int uid;
+    int gid;
 } lb_stat_t;
 
 typedef struct {
@@ -155,6 +159,12 @@ int lb_ip_route(char *buf, size_t n);
 int lb_dhcp(const char *iface, char *out, size_t n);
 int lb_ping(const char *host, int count, char *out, size_t n);
 int lb_wait_any(int *pid, int *status);
+int lb_self_exe(char *buf, size_t n);
+int lb_readlink(const char *path, char *buf, size_t n);
+int lb_realpath(const char *path, char *buf, size_t n);
+int lb_fs_usage(const char *path, unsigned long *total_kb, unsigned long *avail_kb);
+int lb_identity(int *uid, int *euid, int *gid, int *egid, char *user, size_t n);
+int lb_ttyname(int fd, char *buf, size_t n);
 
 #ifdef __cplusplus
 }
