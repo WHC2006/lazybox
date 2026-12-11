@@ -225,6 +225,17 @@ int lb_last_list(char *buf, size_t n);
 void lb_text_free(char *text);
 int lb_setuid(int uid);
 int lb_setgid(int gid);
+long long lb_seek(int fd, long long off, int whence);
+int lb_is_mountpoint(const char *path);
+int lb_swapon(const char *path, int enable);
+int lb_swap_list(char *buf, size_t n);
+int lb_block_bytes(const char *path, unsigned long long *bytes);
+int lb_list_blocks(char *buf, size_t n);
+int lb_fstrim(const char *path);
+int lb_blkdiscard(const char *path);
+int lb_file_flags(const char *path, unsigned *flags, int set);
+int lb_eject(const char *path);
+int lb_freeramdisk(const char *path);
 
 #ifdef __cplusplus
 }

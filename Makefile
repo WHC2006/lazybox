@@ -23,6 +23,7 @@ CORE = src/path.c src/shell/lexer.c src/shell/parser.c src/shell/expand.c \
 	src/applets/boot_ops.c src/applets/sys_more.c src/applets/admin_ops.c \
 	src/applets/small_ops.c src/applets/pack_ops.c src/applets/edit_ops.c \
 	src/applets/proc_ops.c src/applets/login_ops.c src/applets/acct_ops.c \
+	src/applets/disk_ops.c \
 	src/applets/getopt.c
 TRE = vendor/tre-regex/regcomp.c vendor/tre-regex/regexec.c \
 	vendor/tre-regex/regerror.c vendor/tre-regex/tre-mem.c
@@ -91,6 +92,7 @@ check: lazybox liblazybox.a
 	sh tests/edit.sh ./lazybox
 	sh tests/proc.sh ./lazybox
 	sh tests/bootacct.sh ./lazybox
+	sh tests/disk.sh ./lazybox
 
 clean:
 	rm -f lazybox lazybox.exe lazybox-android liblazybox.a liblazybox-win.a liblazybox-android.a *.o

@@ -88,7 +88,10 @@ Applets:
 `getty`, `login`, `syslogd`, `klogd`, `logread`, `mdev`, `uevent`, `depmod`, `modinfo`,
 `run-parts`, `start-stop-daemon`, `linuxrc`, `run-init`, `bootchartd`,
 `adduser`, `addgroup`, `deluser`, `delgroup`, `passwd`, `su`, `sulogin`, `chpasswd`,
-`cryptpw`, `mkpasswd`, `vlock`, `nologin`, `add-shell`, `remove-shell`.
+`cryptpw`, `mkpasswd`, `vlock`, `nologin`, `add-shell`, `remove-shell`,
+`lsblk`, `fdisk`, `mke2fs`, `mkfs.ext2`, `mkfs.vfat`, `mkdosfs`, `mkswap`, `swapon`, `swapoff`,
+`fsck`, `fsck.minix`, `mkfs.minix`, `blockdev`, `findfs`, `mountpoint`, `fstrim`, `blkdiscard`,
+`tune2fs`, `chattr`, `lsattr`, `eject`, `freeramdisk`.
 
 `lazybox --install DIR` creates `sh`, `init`, and command links in `DIR`.
 A binary named `sh`, `-sh`, `ash`, or `-ash` starts the shell. A binary named `init` runs `init`.

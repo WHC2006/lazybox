@@ -1438,6 +1438,87 @@ int lb_last_list(char *buf, size_t n) {
 
 void lb_text_free(char *text) { free(text); }
 
+long long lb_seek(int fd, long long off, int whence) {
+    long long r = _lseeki64(fd, off, whence);
+    if (r < 0) {
+        set_err("seek failed");
+        return -1;
+    }
+    return r;
+}
+
+int lb_is_mountpoint(const char *path) {
+    wchar_t *w;
+    wchar_t full[MAX_PATH];
+    DWORD n;
+    if (wide_path(path, &w) != 0) return -1;
+    n = GetFullPathNameW(w, MAX_PATH, full, NULL);
+    free(w);
+    if (n == 0 || n >= MAX_PATH) {
+        set_err("path failed");
+        return -1;
+    }
+    if (full[0] && full[1] == L':' && (full[2] == L'\\' || full[2] == L'/') && full[3] == 0) return 1;
+    if (full[0] && full[1] == L':' && full[2] == 0) return 1;
+    return 0;
+}
+
+int lb_swapon(const char *path, int enable) {
+    (void)path;
+    (void)enable;
+    set_err("unsupported");
+    return -1;
+}
+
+int lb_swap_list(char *buf, size_t n) {
+    if (buf && n) buf[0] = 0;
+    return 0;
+}
+
+int lb_block_bytes(const char *path, unsigned long long *bytes) {
+    lb_stat_t st;
+    if (lb_stat(path, &st) != 0) return -1;
+    if (bytes) *bytes = (unsigned long long)st.size;
+    return 0;
+}
+
+int lb_list_blocks(char *buf, size_t n) {
+    if (buf && n) buf[0] = 0;
+    return 0;
+}
+
+int lb_fstrim(const char *path) {
+    lb_stat_t st;
+    if (lb_stat(path, &st) != 0) return -1;
+    return 0;
+}
+
+int lb_blkdiscard(const char *path) {
+    lb_stat_t st;
+    if (lb_stat(path, &st) != 0) return -1;
+    return 0;
+}
+
+int lb_file_flags(const char *path, unsigned *flags, int set) {
+    (void)path;
+    (void)flags;
+    (void)set;
+    set_err("unsupported");
+    return -1;
+}
+
+int lb_eject(const char *path) {
+    (void)path;
+    set_err("unsupported");
+    return -1;
+}
+
+int lb_freeramdisk(const char *path) {
+    lb_stat_t st;
+    if (lb_stat(path, &st) != 0) return -1;
+    return 0;
+}
+
 int lb_setuid(int uid) {
     (void)uid;
     return 0;

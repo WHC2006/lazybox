@@ -2468,6 +2468,270 @@ int lb_last_list(char *buf, size_t n) {
 
 void lb_text_free(char *text) { free(text); }
 
+#if defined(__linux__)
+#include <sys/swap.h>
+#endif
+
+long long lb_seek(int fd, long long off, int whence) {
+    off_t r = lseek(fd, (off_t)off, whence);
+    if (r < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return (long long)r;
+}
+
+int lb_is_mountpoint(const char *path) {
+    struct stat st, parent;
+    char up[LB_PATH_MAX];
+    size_t n;
+    if (stat(path, &st) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    n = strlen(path);
+    if (n + 4 > sizeof(up)) return -1;
+    memcpy(up, path, n + 1);
+    if (n == 0 || up[n - 1] != '/') {
+        up[n++] = '/';
+        up[n] = 0;
+    }
+    if (n + 3 > sizeof(up)) return -1;
+    up[n++] = '.';
+    up[n++] = '.';
+    up[n] = 0;
+    if (stat(up, &parent) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (st.st_dev != parent.st_dev) return 1;
+    if (st.st_ino == parent.st_ino) return 1;
+    return 0;
+}
+
+int lb_swapon(const char *path, int enable) {
+#if defined(__linux__)
+    int rc;
+    if (enable) rc = swapon(path, 0);
+    else rc = swapoff(path);
+    if (rc != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+#else
+    (void)path;
+    (void)enable;
+    set_err("unsupported");
+    return -1;
+#endif
+}
+
+int lb_swap_list(char *buf, size_t n) {
+    if (!buf || n == 0) return -1;
+    buf[0] = 0;
+#if defined(__linux__)
+    {
+        FILE *f = fopen("/proc/swaps", "r");
+        size_t used = 0;
+        if (!f) return 0;
+        while (used + 1 < n) {
+            size_t r = fread(buf + used, 1, n - used - 1, f);
+            if (r == 0) break;
+            used += r;
+        }
+        buf[used] = 0;
+        fclose(f);
+    }
+#endif
+    return 0;
+}
+
+int lb_block_bytes(const char *path, unsigned long long *bytes) {
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+#if defined(__linux__)
+    if (S_ISBLK(st.st_mode)) {
+        unsigned long long sz = 0;
+        int fd = open(path, O_RDONLY);
+        if (fd >= 0) {
+            if (ioctl(fd, _IOR(0x12, 114, size_t), &sz) == 0) {
+                close(fd);
+                if (bytes) *bytes = sz;
+                return 0;
+            }
+            close(fd);
+        }
+    }
+#endif
+    if (bytes) *bytes = (unsigned long long)st.st_size;
+    return 0;
+}
+
+int lb_list_blocks(char *buf, size_t n) {
+    size_t used = 0;
+    if (!buf || n == 0) return -1;
+    buf[0] = 0;
+#if defined(__linux__)
+    {
+        DIR *d = opendir("/sys/block");
+        struct dirent *de;
+        if (!d) return 0;
+        while ((de = readdir(d)) != NULL) {
+            char path[320];
+            char line[320];
+            unsigned long long sectors = 0;
+            FILE *f;
+            int wrote;
+            if (de->d_name[0] == '.') continue;
+            snprintf(path, sizeof(path), "/sys/block/%s/size", de->d_name);
+            f = fopen(path, "r");
+            if (f) {
+                if (fscanf(f, "%llu", &sectors) != 1) sectors = 0;
+                fclose(f);
+            }
+            wrote = snprintf(line, sizeof(line), "%s %llu\n", de->d_name, sectors * 512ULL);
+            if (wrote > 0 && used + (size_t)wrote + 1 < n) {
+                memcpy(buf + used, line, (size_t)wrote + 1);
+                used += (size_t)wrote;
+            }
+        }
+        closedir(d);
+    }
+#endif
+    return 0;
+}
+
+int lb_fstrim(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+#if defined(__linux__)
+    {
+        int fd = open(path, O_RDONLY);
+        if (fd >= 0) {
+            struct {
+                unsigned long long start;
+                unsigned long long len;
+                unsigned long long minlen;
+            } range;
+            range.start = 0;
+            range.len = ~0ULL;
+            range.minlen = 0;
+            ioctl(fd, _IOWR('X', 121, sizeof(range)), &range);
+            close(fd);
+        }
+    }
+#endif
+    return 0;
+}
+
+int lb_blkdiscard(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+#if defined(__linux__)
+    if (S_ISBLK(st.st_mode)) {
+        int fd = open(path, O_RDWR);
+        unsigned long long range[2];
+        if (fd < 0) {
+            set_err(strerror(errno));
+            return -1;
+        }
+        range[0] = 0;
+        range[1] = 0;
+        lb_block_bytes(path, &range[1]);
+        if (ioctl(fd, _IO(0x12, 119), range) != 0) {
+            set_err(strerror(errno));
+            close(fd);
+            return -1;
+        }
+        close(fd);
+    }
+#endif
+    return 0;
+}
+
+int lb_file_flags(const char *path, unsigned *flags, int set) {
+#if defined(__linux__)
+    int fd = open(path, O_RDONLY);
+    long v = 0;
+    if (fd < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (set) {
+        v = flags ? (long)*flags : 0;
+        if (ioctl(fd, _IOW('f', 2, long), &v) != 0) {
+            set_err(strerror(errno));
+            close(fd);
+            return -1;
+        }
+    } else if (ioctl(fd, _IOR('f', 1, long), &v) != 0) {
+        set_err(strerror(errno));
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    if (!set && flags) *flags = (unsigned)v;
+    return 0;
+#else
+    (void)path;
+    (void)flags;
+    (void)set;
+    set_err("unsupported");
+    return -1;
+#endif
+}
+
+int lb_eject(const char *path) {
+#if defined(__linux__)
+    int fd = open(path && path[0] ? path : "/dev/cdrom", O_RDONLY | O_NONBLOCK);
+    if (fd < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (ioctl(fd, 0x5309, 0) != 0) {
+        set_err(strerror(errno));
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    return 0;
+#else
+    (void)path;
+    set_err("unsupported");
+    return -1;
+#endif
+}
+
+int lb_freeramdisk(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+#if defined(__linux__)
+    if (S_ISBLK(st.st_mode)) {
+        int fd = open(path, O_RDWR);
+        if (fd < 0) {
+            set_err(strerror(errno));
+            return -1;
+        }
+        ioctl(fd, _IO(0x12, 97), 0);
+        close(fd);
+    }
+#endif
+    return 0;
+}
+
 int lb_setuid(int uid) {
     if (setuid((uid_t)uid) != 0) {
         set_err(strerror(errno));
