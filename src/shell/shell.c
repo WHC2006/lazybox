@@ -30,6 +30,11 @@ lb_shell_t *lb_shell_new(const lb_shell_opts_t *opts) {
     sh->ctx.fd_in = 0;
     sh->ctx.fd_out = 1;
     sh->ctx.fd_err = 2;
+    {
+        const char *v = NULL;
+        if (lb_ctx_env_get(&sh->ctx, "IFS", &v) != 0) lb_var_set(&sh->ctx, "IFS", " \t\n", 0);
+        if (lb_ctx_env_get(&sh->ctx, "OPTIND", &v) != 0) lb_var_set(&sh->ctx, "OPTIND", "1", 0);
+    }
     return sh;
 }
 
@@ -397,6 +402,7 @@ int lb_shell_run_file(lb_shell_t *sh, const char *path, int *exit_code) {
     sh->ctx.exit_requested = 0;
     rc = lb_sh_run_file(&sh->ctx, path);
     if (sh->ctx.exit_requested) rc = sh->ctx.exit_code;
+    lb_sh_run_exit_trap(&sh->ctx);
     if (exit_code) *exit_code = rc;
     return 0;
 }
@@ -410,6 +416,7 @@ int lb_shell_run_argv(lb_shell_t *sh, int argc, char **argv, int *exit_code) {
     sh->ctx.exit_requested = 0;
     rc = lb_builtin_run(&sh->ctx, argc, argv);
     if (sh->ctx.exit_requested) rc = sh->ctx.exit_code;
+    lb_sh_run_exit_trap(&sh->ctx);
     if (exit_code) *exit_code = rc;
     return 0;
 }
@@ -423,6 +430,7 @@ int lb_shell_run_fds(lb_shell_t *sh, const char *cmd, int fd_in, int fd_out, int
     sh->ctx.exit_requested = 0;
     rc = lb_sh_exec_line(&sh->ctx, cmd);
     if (sh->ctx.exit_requested) rc = sh->ctx.exit_code;
+    lb_sh_run_exit_trap(&sh->ctx);
     if (exit_code) *exit_code = rc;
     return 0;
 }

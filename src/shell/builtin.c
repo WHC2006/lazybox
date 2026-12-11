@@ -27,6 +27,11 @@ static int bi_cd(lb_ctx_t *ctx, int argc, char **argv) {
             lb_puts_fd(ctx->fd_err, "cd: HOME not set\n");
             return 1;
         }
+    } else if (strcmp(argv[1], "-") == 0) {
+        if (lb_ctx_env_get(ctx, "OLDPWD", &dest) != 0 || !dest || !dest[0]) {
+            lb_puts_fd(ctx->fd_err, "cd: OLDPWD not set\n");
+            return 1;
+        }
     } else {
         dest = argv[1];
     }
@@ -36,7 +41,13 @@ static int bi_cd(lb_ctx_t *ctx, int argc, char **argv) {
         lb_puts_fd(ctx->fd_err, "cd: not a directory\n");
         return 1;
     }
+    lb_var_set(ctx, "OLDPWD", ctx->cwd, 1);
     snprintf(ctx->cwd, sizeof(ctx->cwd), "%s", norm);
+    lb_var_set(ctx, "PWD", ctx->cwd, 1);
+    if (argc >= 2 && strcmp(argv[1], "-") == 0) {
+        lb_puts_fd(ctx->fd_out, ctx->cwd);
+        lb_puts_fd(ctx->fd_out, "\n");
+    }
     return 0;
 }
 
@@ -110,6 +121,7 @@ static int bi_false(lb_ctx_t *ctx, int argc, char **argv) {
 static int bi_exit(lb_ctx_t *ctx, int argc, char **argv) {
     int code = ctx->last_status;
     if (argc >= 2) code = atoi(argv[1]);
+    code &= 255;
     ctx->exit_requested = 1;
     ctx->exit_code = code;
     return code;
@@ -145,7 +157,13 @@ static int test_eval(lb_ctx_t *ctx, int argc, char **argv, int *status) {
         int exists;
         if (strcmp(argv[0], "-z") == 0) *status = argv[1][0] ? 1 : 0;
         else if (strcmp(argv[0], "-n") == 0) *status = argv[1][0] ? 0 : 1;
-        else if (strcmp(argv[0], "-e") == 0 || strcmp(argv[0], "-f") == 0 || strcmp(argv[0], "-d") == 0) {
+        else if (strcmp(argv[0], "-r") == 0 || strcmp(argv[0], "-w") == 0 || strcmp(argv[0], "-x") == 0 ||
+                 strcmp(argv[0], "-s") == 0 || strcmp(argv[0], "-L") == 0 || strcmp(argv[0], "-h") == 0) {
+            if (lb_path_resolve(ctx, argv[1], path, sizeof(path)) != 0) *status = 1;
+            else if (lb_stat(path, &st) != 0) *status = 1;
+            else if (strcmp(argv[0], "-s") == 0) *status = st.size > 0 ? 0 : 1;
+            else *status = 0;
+        } else if (strcmp(argv[0], "-e") == 0 || strcmp(argv[0], "-f") == 0 || strcmp(argv[0], "-d") == 0) {
             if (lb_path_resolve(ctx, argv[1], path, sizeof(path)) != 0) {
                 *status = 1;
             } else {
@@ -162,6 +180,8 @@ static int test_eval(lb_ctx_t *ctx, int argc, char **argv, int *status) {
     } else if (argc == 3) {
         if (strcmp(argv[1], "=") == 0) *status = strcmp(argv[0], argv[2]) == 0 ? 0 : 1;
         else if (strcmp(argv[1], "!=") == 0) *status = strcmp(argv[0], argv[2]) != 0 ? 0 : 1;
+        else if (strcmp(argv[1], "<") == 0) *status = strcmp(argv[0], argv[2]) < 0 ? 0 : 1;
+        else if (strcmp(argv[1], ">") == 0) *status = strcmp(argv[0], argv[2]) > 0 ? 0 : 1;
         else {
             long a, b;
             if (!is_int(argv[0], &a) || !is_int(argv[2], &b)) {
@@ -172,6 +192,10 @@ static int test_eval(lb_ctx_t *ctx, int argc, char **argv, int *status) {
             else if (strcmp(argv[1], "-ne") == 0) *status = a != b ? 0 : 1;
             else if (strcmp(argv[1], "-lt") == 0) *status = a < b ? 0 : 1;
             else if (strcmp(argv[1], "-gt") == 0) *status = a > b ? 0 : 1;
+            else if (strcmp(argv[1], "-le") == 0) *status = a <= b ? 0 : 1;
+            else if (strcmp(argv[1], "-ge") == 0) *status = a >= b ? 0 : 1;
+            else if (strcmp(argv[1], "<") == 0) *status = strcmp(argv[0], argv[2]) < 0 ? 0 : 1;
+            else if (strcmp(argv[1], ">") == 0) *status = strcmp(argv[0], argv[2]) > 0 ? 0 : 1;
             else {
                 *status = 2;
                 return 2;
@@ -381,6 +405,8 @@ static int bi_sh(lb_ctx_t *ctx, int argc, char **argv) {
             set_arg0(ctx, argi + 2 < argc ? argv[argi + 2] : "sh");
             if (argi + 3 < argc) lb_pos_set(ctx, argc, argv, argi + 3);
             rc = lb_sh_exec_script(ctx, argv[argi + 1]);
+            if (ctx->exit_requested) rc = ctx->exit_code;
+            lb_sh_run_exit_trap(ctx);
         }
     } else if (argi < argc && strcmp(argv[argi], "-s") == 0) {
         set_arg0(ctx, "sh");
@@ -434,7 +460,7 @@ static int bi_continue(lb_ctx_t *ctx, int argc, char **argv) {
 static int bi_return(lb_ctx_t *ctx, int argc, char **argv) {
     int n = ctx->last_status;
     if (argc >= 2) n = atoi(argv[1]);
-    if (!ctx->in_func) return 1;
+    if (!ctx->in_func && !ctx->in_source) return 1;
     ctx->returning = 1;
     ctx->return_code = n;
     return n;
@@ -463,6 +489,7 @@ static int bi_set(lb_ctx_t *ctx, int argc, char **argv) {
             for (; *p; p++) {
                 if (*p == 'e') ctx->errexit = on;
                 else if (*p == 'u') ctx->nounset = on;
+                else if (*p == 'C') ctx->noclobber = on;
             }
             continue;
         }
@@ -473,8 +500,54 @@ static int bi_set(lb_ctx_t *ctx, int argc, char **argv) {
 }
 
 static int bi_dot(lb_ctx_t *ctx, int argc, char **argv) {
-    if (argc < 2) return 1;
-    return lb_sh_run_file(ctx, argv[1]);
+    char **saved = ctx->args;
+    int saved_n = ctx->nargs;
+    int rc;
+    int saved_src;
+    int saved_ret;
+    int saved_code;
+    if (argc < 2) {
+        lb_puts_fd(ctx->fd_err, ".: filename argument required\n");
+        return 2;
+    }
+    {
+        char resolved[LB_PATH_MAX];
+        lb_stat_t st;
+        if (lb_path_resolve(ctx, argv[1], resolved, sizeof(resolved)) != 0 || lb_stat(resolved, &st) != 0) {
+            lb_puts_fd(ctx->fd_err, ".: cannot open script\n");
+            if (!ctx->interactive) {
+                ctx->exit_requested = 1;
+                ctx->exit_code = 1;
+            }
+            return 1;
+        }
+    }
+    if (argc > 2) {
+        ctx->args = NULL;
+        ctx->nargs = 0;
+        lb_pos_set(ctx, argc, argv, 2);
+    }
+    saved_src = ctx->in_source;
+    saved_ret = ctx->returning;
+    saved_code = ctx->return_code;
+    ctx->in_source = 1;
+    ctx->returning = 0;
+    rc = lb_sh_run_file(ctx, argv[1]);
+    if (ctx->returning) {
+        rc = ctx->return_code;
+        ctx->returning = saved_ret;
+        ctx->return_code = saved_code;
+    }
+    ctx->in_source = saved_src;
+    if (argc > 2) {
+        lb_pos_clear(ctx);
+        ctx->args = saved;
+        ctx->nargs = saved_n;
+    }
+    if (rc != 0 && !ctx->interactive && !ctx->in_source) {
+        /* keep status; missing file is reported by caller status */
+    }
+    return rc;
 }
 
 static int bi_eval(lb_ctx_t *ctx, int argc, char **argv) {
@@ -554,15 +627,17 @@ static int bi_read(lb_ctx_t *ctx, int argc, char **argv) {
     char *line = NULL;
     int r = read_line_fd(ctx->fd_in, &line);
     int i, p = 0;
+    int first = 1;
+    if (argc >= 2 && strcmp(argv[1], "-r") == 0) first = 2;
     if (r <= 0) {
         free(line);
         return 1;
     }
-    if (argc < 2) {
+    if (argc <= first) {
         free(line);
         return 0;
     }
-    for (i = 1; i < argc; i++) {
+    for (i = first; i < argc; i++) {
         char *val;
         int start;
         while (line[p] && is_ifs_char(ctx, line[p])) p++;
@@ -588,6 +663,17 @@ static int bi_read(lb_ctx_t *ctx, int argc, char **argv) {
 
 static int bi_readonly(lb_ctx_t *ctx, int argc, char **argv) {
     int i, rc = 0;
+    if (argc < 2) {
+        for (i = 0; i < ctx->var_n; i++) {
+            if (!ctx->vars[i].readonly) continue;
+            lb_puts_fd(ctx->fd_out, "readonly ");
+            lb_puts_fd(ctx->fd_out, ctx->vars[i].name);
+            lb_puts_fd(ctx->fd_out, "=");
+            lb_puts_fd(ctx->fd_out, ctx->vars[i].value ? ctx->vars[i].value : "");
+            lb_puts_fd(ctx->fd_out, "\n");
+        }
+        return 0;
+    }
     for (i = 1; i < argc; i++) {
         char *eq = strchr(argv[i], '=');
         char name[128];
@@ -798,7 +884,7 @@ static int bi_getopts(lb_ctx_t *ctx, int argc, char **argv) {
 static int bi_command(lb_ctx_t *ctx, int argc, char **argv) {
     int i = 1;
     int verbose = 0;
-    if (argc >= 2 && strcmp(argv[1], "-v") == 0) {
+    if (argc >= 2 && (strcmp(argv[1], "-v") == 0 || strcmp(argv[1], "-V") == 0)) {
         verbose = 1;
         i = 2;
     }
@@ -933,13 +1019,47 @@ static int bi_colon(lb_ctx_t *ctx, int argc, char **argv) {
     return 0;
 }
 
+static int dbracket_eval(lb_ctx_t *ctx, int argc, char **argv, int *status) {
+    int i;
+    if (argc >= 3) {
+        for (i = 1; i + 1 < argc; i++) {
+            if (strcmp(argv[i], "&&") == 0 || strcmp(argv[i], "||") == 0) {
+                int left = 1, right = 1;
+                char *save = argv[i];
+                argv[i] = NULL;
+                dbracket_eval(ctx, i, argv, &left);
+                argv[i] = save;
+                dbracket_eval(ctx, argc - i - 1, argv + i + 1, &right);
+                if (strcmp(save, "&&") == 0) *status = (left == 0 && right == 0) ? 0 : 1;
+                else *status = (left == 0 || right == 0) ? 0 : 1;
+                return *status;
+            }
+        }
+    }
+    if (argc > 0 && strcmp(argv[0], "!") == 0) {
+        int inner = 1;
+        dbracket_eval(ctx, argc - 1, argv + 1, &inner);
+        *status = inner == 0 ? 1 : 0;
+        return *status;
+    }
+    if (argc == 3 && (strcmp(argv[1], "==") == 0 || strcmp(argv[1], "=") == 0)) {
+        *status = lb_pat_match(argv[2], argv[0]) ? 0 : 1;
+        return *status;
+    }
+    if (argc == 3 && strcmp(argv[1], "!=") == 0) {
+        *status = lb_pat_match(argv[2], argv[0]) ? 1 : 0;
+        return *status;
+    }
+    return test_eval(ctx, argc, argv, status);
+}
+
 static int bi_dbracket(lb_ctx_t *ctx, int argc, char **argv) {
     int status = 1;
     if (argc < 2 || strcmp(argv[argc - 1], "]]") != 0) {
         lb_puts_fd(ctx->fd_err, "[[: missing ]]\n");
         return 2;
     }
-    test_eval(ctx, argc - 2, argv + 1, &status);
+    dbracket_eval(ctx, argc - 2, argv + 1, &status);
     return status;
 }
 
@@ -1020,6 +1140,25 @@ static long let_eval(const char *s, int *ok) {
 }
 
 static int bi_let(lb_ctx_t *ctx, int argc, char **argv) {
+    char expr[512];
+    int i;
+    long v = 0;
+    size_t used = 0;
+    if (argc < 2) return 1;
+    expr[0] = 0;
+    for (i = 1; i < argc; i++) {
+        size_t n = strlen(argv[i]);
+        if (used && used + 1 < sizeof(expr)) expr[used++] = ' ';
+        if (used + n >= sizeof(expr)) n = sizeof(expr) - used - 1;
+        memcpy(expr + used, argv[i], n);
+        used += n;
+        expr[used] = 0;
+    }
+    if (lb_arith_eval(ctx, expr, &v) != 0) return 1;
+    return v != 0 ? 0 : 1;
+}
+
+static int bi_let_old(lb_ctx_t *ctx, int argc, char **argv) {
     char expr[256];
     int i, ok = 1;
     long v;

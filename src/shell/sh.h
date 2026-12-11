@@ -24,6 +24,8 @@ typedef enum {
     TOK_DSEMI,
     TOK_HDOC,
     TOK_HDOC_STRIP,
+    TOK_DUP,
+    TOK_FD,
     TOK_END
 } lb_tok_kind;
 
@@ -50,8 +52,12 @@ typedef enum {
     RD_ERR,
     RD_ERR_APPEND,
     RD_ERR_TO_OUT,
-    RD_HDOC
+    RD_HDOC,
+    RD_DUP,
+    RD_FD
 } lb_rd_kind;
+
+typedef struct lb_stmt lb_stmt_t;
 
 typedef struct {
     lb_rd_kind kind;
@@ -60,6 +66,7 @@ typedef struct {
     char *hdoc;
     int hdoc_expand;
     int hdoc_strip;
+    int dup_to;
 } lb_redir_t;
 
 typedef struct {
@@ -68,6 +75,7 @@ typedef struct {
     int argc;
     lb_redir_t *rds;
     int nrd;
+    lb_stmt_t *compound;
 } lb_cmd_t;
 
 typedef struct {
@@ -82,7 +90,6 @@ typedef enum {
     CONN_OR
 } lb_conn_t;
 
-typedef struct lb_stmt lb_stmt_t;
 typedef struct lb_list lb_list_t;
 
 typedef enum {
@@ -130,6 +137,8 @@ struct lb_stmt {
     unsigned char *case_quoted;
     lb_casearm_t *arms;
     int narms;
+    lb_redir_t *rds;
+    int nrd;
 };
 
 typedef lb_list_t lb_script_t;
@@ -151,5 +160,6 @@ int lb_glob_match(const char *pat, const unsigned char *quoted, const char *name
 int lb_pat_match(const char *pat, const char *name);
 
 int lb_exec_pipeline(lb_ctx_t *ctx, lb_pipeline_t *pl);
+int lb_arith_eval(lb_ctx_t *ctx, const char *expr, long *out);
 
 #endif

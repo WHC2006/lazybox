@@ -45,7 +45,52 @@ static int word_add(char **text, unsigned char **quoted, size_t *len, size_t *ca
 static int is_op_start(const char *p) {
     if (*p == '|' || *p == '<' || *p == '>' || *p == ';') return 1;
     if (*p == '&' || *p == '(' || *p == ')') return 1;
-    if (*p == '{' || *p == '}') return 1;
+    return 0;
+}
+
+static int unclosed_subst(const char *text, const unsigned char *quoted) {
+    size_t i = 0;
+    if (!text) return 0;
+    while (text[i]) {
+        if (quoted && quoted[i] == 1) {
+            i++;
+            continue;
+        }
+        if (text[i] == '$' && text[i + 1] == '{') {
+            int depth = 1;
+            i += 2;
+            while (text[i] && depth) {
+                if (!(quoted && quoted[i] == 1)) {
+                    if (text[i] == '{') depth++;
+                    else if (text[i] == '}') depth--;
+                }
+                i++;
+            }
+            if (depth) return 1;
+            continue;
+        }
+        if (text[i] == '$' && text[i + 1] == '(') {
+            int depth = 1;
+            i += 2;
+            while (text[i] && depth) {
+                if (text[i] == '(') depth++;
+                else if (text[i] == ')') depth--;
+                i++;
+            }
+            if (depth) return 1;
+            continue;
+        }
+        if (text[i] == '`') {
+            i++;
+            while (text[i] && text[i] != '`') {
+                if (text[i] == '\\' && text[i + 1]) i += 2;
+                else i++;
+            }
+            if (text[i] == '`') i++;
+            continue;
+        }
+        i++;
+    }
     return 0;
 }
 
@@ -70,10 +115,29 @@ static int copy_subst(const char **pp, char **text, unsigned char **quoted, size
         *pp = p;
         return 1;
     }
+    if (*p == '$' && p[1] == '{') {
+        int depth = 1;
+        if (word_add(text, quoted, len, cap, *p, q) != 0) return -1;
+        p++;
+        if (word_add(text, quoted, len, cap, *p, q) != 0) return -1;
+        p++;
+        while (*p && depth > 0) {
+            if (*p == '{') depth++;
+            else if (*p == '}') depth--;
+            if (word_add(text, quoted, len, cap, *p, q) != 0) return -1;
+            p++;
+        }
+        *pp = p;
+        return 1;
+    }
     if (*p == '`') {
         if (word_add(text, quoted, len, cap, *p, q) != 0) return -1;
         p++;
         while (*p && *p != '`') {
+            if (*p == '\\' && p[1]) {
+                if (word_add(text, quoted, len, cap, *p, q) != 0) return -1;
+                p++;
+            }
             if (word_add(text, quoted, len, cap, *p, q) != 0) return -1;
             p++;
         }
@@ -149,7 +213,7 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
                 for (pi = 0; pi < npend; pi++) {
                     int ti = pending[pi];
                     const char *delim = out->toks[ti].text ? out->toks[ti].text : "";
-                    int strip = out->toks[ti].kind == TOK_HDOC_STRIP;
+                    int strip = ti > 0 && out->toks[ti - 1].kind == TOK_HDOC_STRIP;
                     char *body = calloc(1, 1);
                     size_t bl = 0;
                     if (!body) goto oom;
@@ -226,16 +290,6 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
             while (*p && *p != '\n') p++;
             continue;
         }
-        if (*p == '{') {
-            if (push_tok(out, TOK_LBRACE, NULL, NULL) != 0) goto oom;
-            p++;
-            continue;
-        }
-        if (*p == '}') {
-            if (push_tok(out, TOK_RBRACE, NULL, NULL) != 0) goto oom;
-            p++;
-            continue;
-        }
         if (*p == ';') {
             if (p[1] == ';') {
                 if (push_tok(out, TOK_DSEMI, NULL, NULL) != 0) goto oom;
@@ -256,6 +310,18 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
             }
             continue;
         }
+        if (*p == '<' && p[1] == '&') {
+            char *fd = malloc(2);
+            if (!fd) goto oom;
+            fd[0] = '0';
+            fd[1] = 0;
+            if (push_tok(out, TOK_DUP, fd, NULL) != 0) {
+                free(fd);
+                goto oom;
+            }
+            p += 2;
+            continue;
+        }
         if (*p == '<') {
             if (p[1] == '<') {
                 lb_tok_kind hk = TOK_HDOC;
@@ -272,6 +338,30 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
             p++;
             continue;
         }
+        if (*p == '>' && p[1] == '&') {
+            char *fd = malloc(2);
+            if (!fd) goto oom;
+            fd[0] = '1';
+            fd[1] = 0;
+            if (push_tok(out, TOK_DUP, fd, NULL) != 0) {
+                free(fd);
+                goto oom;
+            }
+            p += 2;
+            continue;
+        }
+        if (*p == '<' && p[1] == '&') {
+            char *fd = malloc(2);
+            if (!fd) goto oom;
+            fd[0] = '0';
+            fd[1] = 0;
+            if (push_tok(out, TOK_DUP, fd, NULL) != 0) {
+                free(fd);
+                goto oom;
+            }
+            p += 2;
+            continue;
+        }
         if (*p == '>') {
             p++;
             if (*p == '>') {
@@ -279,6 +369,60 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
                 p++;
             } else {
                 if (push_tok(out, TOK_OUT, NULL, NULL) != 0) goto oom;
+            }
+            continue;
+        }
+        if (*p >= '0' && *p <= '9') {
+            const char *q = p;
+            int fdn = 0;
+            while (*q >= '0' && *q <= '9') {
+                fdn = fdn * 10 + (*q - '0');
+                q++;
+            }
+            if ((*q == '>' || *q == '<') && (fdn > 2 || q > p + 1)) {
+                p = q;
+                if (*p == '>' && p[1] == '>') p += 2;
+                else if ((*p == '>' || *p == '<') && p[1] == '&') p += 2;
+                else p++;
+                if (push_tok(out, TOK_FD, NULL, NULL) != 0) goto oom;
+                continue;
+            }
+        }
+        /* N> N>> N>&M N< when the digit begins a token */
+        if ((*p == '0' || *p == '1' || *p == '2') && (p[1] == '>' || p[1] == '<')) {
+            int src = *p - '0';
+            p += 2;
+            if (p[-1] == '>' && *p == '&') {
+                char *fd = malloc(2);
+                if (!fd) goto oom;
+                fd[0] = (char)('0' + src);
+                fd[1] = 0;
+                if (push_tok(out, TOK_DUP, fd, NULL) != 0) {
+                    free(fd);
+                    goto oom;
+                }
+                p++;
+                continue;
+            }
+            if (p[-1] == '<' && *p == '&') {
+                char *fd = malloc(2);
+                if (!fd) goto oom;
+                fd[0] = (char)('0' + src);
+                fd[1] = 0;
+                if (push_tok(out, TOK_DUP, fd, NULL) != 0) {
+                    free(fd);
+                    goto oom;
+                }
+                p++;
+                continue;
+            }
+            if (p[-1] == '>' && *p == '>') {
+                if (push_tok(out, src == 2 ? TOK_ERR_APPEND : TOK_APPEND, NULL, NULL) != 0) goto oom;
+                p++;
+            } else if (p[-1] == '>') {
+                if (push_tok(out, src == 2 ? TOK_ERR : TOK_OUT, NULL, NULL) != 0) goto oom;
+            } else {
+                if (push_tok(out, TOK_IN, NULL, NULL) != 0) goto oom;
             }
             continue;
         }
@@ -322,8 +466,15 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
                     p++;
                     while (*p && *p != '"') {
                         int cs;
-                        if (*p == '\\' && (p[1] == '"' || p[1] == '\\' || p[1] == '$' || p[1] == '`')) {
+                        if (*p == '\\' && p[1] == '\n') {
+                            p += 2;
+                            continue;
+                        }
+                        if (*p == '\\' && (p[1] == '"' || p[1] == '\\' || p[1] == '$' || p[1] == '`' || p[1] == '\n')) {
                             p++;
+                            if (word_add(&text, &quoted, &len, &cap, *p, 1) != 0) goto oom_word;
+                            p++;
+                            continue;
                         }
                         cs = copy_subst(&p, &text, &quoted, &len, &cap, 2);
                         if (cs < 0) goto oom_word;
@@ -339,6 +490,14 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
                         return -1;
                     }
                     p++;
+                    continue;
+                }
+                if (*p == '\\' && p[1] == '\n') {
+                    p += 2;
+                    continue;
+                }
+                if (*p == '\\' && p[1] == '\r' && p[2] == '\n') {
+                    p += 3;
                     continue;
                 }
                 if (*p == '\\' && p[1]) {
@@ -359,6 +518,13 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
                 text = calloc(1, 1);
                 quoted = calloc(1, 1);
                 if (!text || !quoted) goto oom_word;
+            }
+            if (unclosed_subst(text, quoted)) {
+                snprintf(err, errn, "syntax error: unclosed expansion");
+                free(text);
+                free(quoted);
+                lb_toklist_free(out);
+                return -1;
             }
             if (push_tok(out, TOK_WORD, text, quoted) != 0) {
                 free(text);
@@ -385,7 +551,7 @@ oom_word:
             size_t bl = 0;
             if (ti < 0 || ti >= out->n) continue;
             delim = out->toks[ti].text ? out->toks[ti].text : "";
-            strip = out->toks[ti].kind == TOK_HDOC_STRIP;
+            strip = ti > 0 && out->toks[ti - 1].kind == TOK_HDOC_STRIP;
             body = calloc(1, 1);
             if (!body) goto oom;
             while (*p) {

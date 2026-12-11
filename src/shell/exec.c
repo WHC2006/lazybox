@@ -17,6 +17,7 @@ typedef struct {
     lb_ctx_t *base;
     char **child_env;
     int rc;
+    lb_stmt_t *compound;
 } stage_t;
 
 static void free_argv(char **argv, int argc) {
@@ -90,10 +91,16 @@ static int expand_cmd(lb_ctx_t *ctx, lb_cmd_t *cmd, stage_t *st, char ***assigns
         }
         i++;
     }
+    if (i < cmd->argc && cmd->argv_raw[i] &&
+        (strcmp(cmd->argv_raw[i], "[[") == 0 || strcmp(cmd->argv_raw[i], "[") == 0))
+        ctx->no_glob = 1;
     for (; i < cmd->argc; i++) {
-        if (lb_expand_word(ctx, cmd->argv_raw[i], cmd->quoted[i], &st->argv, &st->argc, &st->cap) != 0)
+        if (lb_expand_word(ctx, cmd->argv_raw[i], cmd->quoted[i], &st->argv, &st->argc, &st->cap) != 0) {
+            ctx->no_glob = 0;
             return -1;
+        }
     }
+    ctx->no_glob = 0;
     return 0;
 }
 
@@ -142,6 +149,59 @@ static int apply_redirs(lb_ctx_t *ctx, lb_cmd_t *cmd, stage_t *st) {
             st->own_in = 1;
             continue;
         }
+        if (rd->kind == RD_DUP) {
+            int srcn = rd->target ? atoi(rd->target) : 1;
+            if (rd->target && strcmp(rd->target, "-") != 0 && (srcn < 0 || srcn > 2)) {
+                lb_puts_fd(ctx->fd_err, "lazybox: bad file descriptor\n");
+                return -1;
+            }
+            int fromfd;
+            int d;
+            if (rd->target && strcmp(rd->target, "-") == 0) {
+                if (rd->dup_to == 2) {
+                    if (st->own_err) lb_close(st->fd_err);
+                    st->fd_err = -1;
+                    st->own_err = 0;
+                } else if (rd->dup_to == 0) {
+                    if (st->own_in) lb_close(st->fd_in);
+                    st->fd_in = -1;
+                    st->own_in = 0;
+                } else {
+                    if (st->own_out) lb_close(st->fd_out);
+                    st->fd_out = -1;
+                    st->own_out = 0;
+                }
+                continue;
+            }
+            if (srcn == 2) fromfd = st->fd_err;
+            else if (srcn == 0) fromfd = st->fd_in;
+            else fromfd = st->fd_out;
+            d = lb_dup(fromfd);
+            if (d < 0) return -1;
+            if (rd->dup_to == 2) {
+                if (st->own_err) lb_close(st->fd_err);
+                st->fd_err = d;
+                st->own_err = 1;
+            } else if (rd->dup_to == 0) {
+                if (st->own_in) lb_close(st->fd_in);
+                st->fd_in = d;
+                st->own_in = 1;
+            } else {
+                if (st->own_out) lb_close(st->fd_out);
+                st->fd_out = d;
+                st->own_out = 1;
+            }
+            continue;
+        }
+        if (rd->kind == RD_FD) {
+            fd = open_redir_target(ctx, rd, LB_O_WRONLY | LB_O_CREAT | LB_O_APPEND);
+            if (fd < 0) {
+                lb_puts_fd(ctx->fd_err, "lazybox: cannot open output\n");
+                return -1;
+            }
+            lb_close(fd);
+            continue;
+        }
         if (rd->kind == RD_ERR_TO_OUT) {
             int d = lb_dup(st->fd_out);
             if (d < 0) return -1;
@@ -163,6 +223,20 @@ static int apply_redirs(lb_ctx_t *ctx, lb_cmd_t *cmd, stage_t *st) {
             int flags = LB_O_WRONLY | LB_O_CREAT;
             if (rd->kind == RD_APPEND || rd->kind == RD_ERR_APPEND) flags |= LB_O_APPEND;
             else flags |= LB_O_TRUNC;
+            if (ctx->noclobber && rd->kind == RD_OUT) {
+                char **vals = NULL;
+                int n = 0, cap = 0;
+                char path[LB_PATH_MAX];
+                lb_stat_t exists;
+                if (lb_expand_word(ctx, rd->target, rd->quoted, &vals, &n, &cap) == 0 && n == 1 &&
+                    lb_path_resolve(ctx, vals[0], path, sizeof(path)) == 0 &&
+                    lb_stat(path, &exists) == 0 && exists.is_reg) {
+                    free_argv(vals, n);
+                    lb_puts_fd(ctx->fd_err, "lazybox: cannot overwrite existing file\n");
+                    return -1;
+                }
+                free_argv(vals, n);
+            }
             fd = open_redir_target(ctx, rd, flags);
             if (fd < 0) {
                 lb_puts_fd(ctx->fd_err, "lazybox: cannot open output\n");
@@ -222,10 +296,24 @@ static int run_external(lb_ctx_t *ctx, stage_t *st) {
     return status;
 }
 
+static int exec_stmt_now(lb_ctx_t *ctx, lb_stmt_t *st);
+
 static int run_stage_now(stage_t *st) {
     lb_ctx_t *ctx = st->base;
     lb_ctx_t local;
     const lb_applet_ent_t *ap;
+    if (st->compound) {
+        int in = ctx->fd_in, out = ctx->fd_out, err = ctx->fd_err;
+        int rc;
+        ctx->fd_in = st->fd_in;
+        ctx->fd_out = st->fd_out;
+        ctx->fd_err = st->fd_err;
+        rc = exec_stmt_now(ctx, st->compound);
+        ctx->fd_in = in;
+        ctx->fd_out = out;
+        ctx->fd_err = err;
+        return rc;
+    }
     if (st->argc == 0) return 0;
     if (lb_func_has(ctx, st->argv[0])) {
         int in = ctx->fd_in, out = ctx->fd_out, err = ctx->fd_err;
@@ -246,10 +334,7 @@ static int run_stage_now(stage_t *st) {
         ctx->fd_out = st->fd_out;
         ctx->fd_err = st->fd_err;
         rc = lb_builtin_run(ctx, st->argc, st->argv);
-        if (ctx->keep_fds) {
-            ctx->keep_fds = 0;
-            return rc;
-        }
+        if (ctx->keep_fds) return rc;
         ctx->fd_in = in;
         ctx->fd_out = out;
         ctx->fd_err = err;
@@ -260,11 +345,23 @@ static int run_stage_now(stage_t *st) {
     local.fd_out = st->fd_out;
     local.fd_err = st->fd_err;
     ap = lb_applet_lookup(st->argv[0]);
-    if (ap) return ap->fn(&local, st->argc, st->argv);
+    if (ap) {
+        int rc = ap->fn(&local, st->argc, st->argv);
+        local.fd_in = ctx->fd_in;
+        local.fd_out = ctx->fd_out;
+        local.fd_err = ctx->fd_err;
+        *ctx = local;
+        return rc;
+    }
     return run_external(ctx, st);
 }
 
 static void close_stage_fds(stage_t *st) {
+    if (st->base && st->base->keep_fds) {
+        st->own_in = st->own_out = st->own_err = 0;
+        st->base->keep_fds = 0;
+        return;
+    }
     if (st->own_in) lb_close(st->fd_in);
     if (st->own_out) lb_close(st->fd_out);
     if (st->own_err) lb_close(st->fd_err);
@@ -306,7 +403,7 @@ static saved_var_t *save_assigns(lb_ctx_t *ctx, char **assigns, int nassign) {
                 break;
             }
         }
-        if (apply_assign(ctx, assigns[i], 0) != 0) ctx->expand_error = 1;
+        if (apply_assign(ctx, assigns[i], 1) != 0) ctx->expand_error = 1;
     }
     return sv;
 }
@@ -351,6 +448,9 @@ int lb_exec_argv(lb_ctx_t *ctx, int argc, char **argv) {
     }
 }
 
+static lb_var_t *copy_vars(lb_ctx_t *ctx, int *n);
+static void free_var_copy(lb_var_t *v, int n);
+
 int lb_exec_pipeline(lb_ctx_t *ctx, lb_pipeline_t *pl) {
     stage_t *stages;
     lb_thread_t **threads;
@@ -359,7 +459,10 @@ int lb_exec_pipeline(lb_ctx_t *ctx, lb_pipeline_t *pl) {
     char ***assigns;
     int *nassign;
     saved_var_t **saved;
+    lb_var_t *pipe_snap = NULL;
+    int pipe_snap_n = 0;
     if (pl->ncmd <= 0) return 0;
+    if (pl->ncmd > 1) pipe_snap = copy_vars(ctx, &pipe_snap_n);
     stages = calloc((size_t)pl->ncmd, sizeof(stage_t));
     threads = calloc((size_t)pl->ncmd, sizeof(lb_thread_t *));
     assigns = calloc((size_t)pl->ncmd, sizeof(char **));
@@ -397,8 +500,17 @@ int lb_exec_pipeline(lb_ctx_t *ctx, lb_pipeline_t *pl) {
         st->fd_in = ctx->fd_in;
         st->fd_out = ctx->fd_out;
         st->fd_err = ctx->fd_err;
-        if (expand_cmd(ctx, &pl->cmds[i], st, &assigns[i], &nassign[i]) != 0) {
+        ctx->subst_seen = 0;
+        if (pl->cmds[i].compound) {
+            st->compound = pl->cmds[i].compound;
+            st->argc = 0;
+        } else if (expand_cmd(ctx, &pl->cmds[i], st, &assigns[i], &nassign[i]) != 0) {
             st->rc = 1;
+            st->argc = -1;
+            if (ctx->expand_error && !ctx->interactive) {
+                ctx->exit_requested = 1;
+                ctx->exit_code = ctx->nounset ? 1 : 1;
+            }
             continue;
         }
         if (pl->ncmd > 1) {
@@ -420,7 +532,7 @@ int lb_exec_pipeline(lb_ctx_t *ctx, lb_pipeline_t *pl) {
         stage_t *st = &stages[0];
         if (st->argc < 0) rc = 1;
         else if (st->argc == 0 && nassign[0] > 0) {
-            rc = 0;
+            rc = ctx->subst_seen ? ctx->subst_status : 0;
             for (i = 0; i < nassign[0]; i++) {
                 if (apply_assign(ctx, assigns[0][i], 0) != 0) rc = 1;
             }
@@ -463,6 +575,12 @@ done_alloc:
     free(assigns);
     free(nassign);
     free(saved);
+    if (pipe_snap) {
+        free_var_copy(ctx->vars, ctx->var_n);
+        ctx->vars = pipe_snap;
+        ctx->var_n = pipe_snap_n;
+        ctx->var_cap = pipe_snap_n > 0 ? pipe_snap_n : 1;
+    }
     return rc;
 }
 
@@ -680,10 +798,43 @@ static int loop_body(lb_ctx_t *ctx, lb_list_t *body, int *rc) {
     return 0;
 }
 
+static int apply_stmt_redirs(lb_ctx_t *ctx, lb_stmt_t *st, stage_t *hold) {
+    lb_cmd_t cmd;
+    memset(hold, 0, sizeof(*hold));
+    hold->base = ctx;
+    hold->fd_in = ctx->fd_in;
+    hold->fd_out = ctx->fd_out;
+    hold->fd_err = ctx->fd_err;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.rds = st->rds;
+    cmd.nrd = st->nrd;
+    if (apply_redirs(ctx, &cmd, hold) != 0) return -1;
+    ctx->fd_in = hold->fd_in;
+    ctx->fd_out = hold->fd_out;
+    ctx->fd_err = hold->fd_err;
+    return 0;
+}
+
 static int exec_stmt(lb_ctx_t *ctx, lb_stmt_t *st) {
     int rc;
+    stage_t hold;
+    int in, out, err;
+    int redirected = 0;
     if (st && st->background) return start_background(ctx, st);
+    in = ctx->fd_in;
+    out = ctx->fd_out;
+    err = ctx->fd_err;
+    if (st && st->nrd > 0) {
+        if (apply_stmt_redirs(ctx, st, &hold) != 0) return 1;
+        redirected = 1;
+    }
     rc = exec_stmt_now(ctx, st);
+    if (redirected) {
+        ctx->fd_in = in;
+        ctx->fd_out = out;
+        ctx->fd_err = err;
+        close_stage_fds(&hold);
+    }
     if (st && st->bang) rc = rc == 0 ? 1 : 0;
     return rc;
 }
@@ -721,7 +872,7 @@ static int exec_stmt_now(lb_ctx_t *ctx, lb_stmt_t *st) {
         }
         ctx->exit_requested = 0;
         rc = lb_exec_list(ctx, st->body);
-        if (ctx->exit_requested) rc = ctx->exit_code;
+        if (ctx->exit_requested) rc = ctx->exit_code & 255;
         free_var_copy(ctx->vars, ctx->var_n);
         lb_pos_clear(ctx);
         ctx->vars = saved_vars;
@@ -926,6 +1077,8 @@ typedef struct {
 static void subst_thread(void *arg) {
     subst_job_t *j = arg;
     j->status = lb_sh_exec_script(j->ctx, j->src);
+    j->ctx->subst_status = j->status;
+    j->ctx->subst_seen = 1;
     lb_close(j->write_fd);
 }
 
@@ -972,8 +1125,11 @@ int lb_cmdsubst(lb_ctx_t *ctx, const char *src, char **out) {
     lb_thread_join(th);
     lb_close(p[0]);
     ctx->fd_out = saved_out;
+    ctx->last_status = saved_status;
     ctx->exit_requested = saved_req;
     ctx->exit_code = saved_code;
+    ctx->subst_status = job.status;
+    ctx->subst_seen = 1;
     if (!buf) {
         buf = calloc(1, 1);
         if (!buf) return -1;
@@ -1009,6 +1165,22 @@ int lb_sh_exec_script(lb_ctx_t *ctx, const char *text) {
     rc = lb_exec_list(ctx, &sc);
     lb_script_free(&sc);
     return rc;
+}
+
+void lb_sh_run_exit_trap(lb_ctx_t *ctx) {
+    char *cmd;
+    int saved_req;
+    int saved_code;
+    if (!ctx || !ctx->trap_exit || !ctx->trap_exit[0]) return;
+    cmd = ctx->trap_exit;
+    ctx->trap_exit = NULL;
+    saved_req = ctx->exit_requested;
+    saved_code = ctx->exit_code;
+    ctx->exit_requested = 0;
+    lb_sh_exec_script(ctx, cmd);
+    ctx->exit_requested = saved_req;
+    ctx->exit_code = saved_code;
+    free(cmd);
 }
 
 int lb_sh_exec_line(lb_ctx_t *ctx, const char *line) {

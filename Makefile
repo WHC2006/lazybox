@@ -121,6 +121,7 @@ check:
 	sh tests/stage2.sh ./lazybox
 	sh tests/embed.sh ./lazybox
 	sh tests/shell.sh ./lazybox
+	sh tests/shellbound.sh ./lazybox
 	sh tests/sys.sh ./lazybox
 	sh tests/sysshell.sh ./lazybox
 	sh tests/admin.sh ./lazybox

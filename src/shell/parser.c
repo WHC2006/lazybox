@@ -57,6 +57,8 @@ static int pipeline_add(lb_pipeline_t *p) {
     return 0;
 }
 
+static void free_one_stmt(lb_stmt_t *st);
+
 void lb_pipeline_free(lb_pipeline_t *p) {
     int i, j;
     if (!p) return;
@@ -74,10 +76,24 @@ void lb_pipeline_free(lb_pipeline_t *p) {
             free(c->rds[j].hdoc);
         }
         free(c->rds);
+        if (c->compound) free_one_stmt(c->compound);
     }
     free(p->cmds);
     p->cmds = NULL;
     p->ncmd = 0;
+}
+
+static void free_stmt_redirs(lb_stmt_t *st) {
+    int j;
+    if (!st) return;
+    for (j = 0; j < st->nrd; j++) {
+        free(st->rds[j].target);
+        free(st->rds[j].quoted);
+        free(st->rds[j].hdoc);
+    }
+    free(st->rds);
+    st->rds = NULL;
+    st->nrd = 0;
 }
 
 void lb_list_free(lb_list_t *s) {
@@ -122,6 +138,7 @@ void lb_list_free(lb_list_t *s) {
             free(st->arms[j].body);
         }
         free(st->arms);
+        free_stmt_redirs(st);
         free(st);
     }
     free(s->items);
@@ -181,7 +198,7 @@ static int word_is(const lb_tok_t *t, const char *s) {
 static int is_term(parse_t *ps, const char *const *stops, int nstops) {
     int i;
     lb_tok_t *t = cur(ps);
-    if (t->kind == TOK_END || t->kind == TOK_RBRACE) return 1;
+    if (t->kind == TOK_END || word_is(t, "}")) return 1;
     if (t->kind != TOK_WORD) return 0;
     for (i = 0; i < nstops; i++) {
         if (word_is(t, stops[i])) return 1;
@@ -204,7 +221,7 @@ static lb_stmt_t *parse_stmt(parse_t *ps, int cmdstart);
 static int at_stop(parse_t *ps, const char *const *stops, int nstops) {
     int i;
     lb_tok_t *t = cur(ps);
-    if (t->kind == TOK_END || t->kind == TOK_RBRACE || t->kind == TOK_RPAREN || t->kind == TOK_DSEMI) return 1;
+    if (t->kind == TOK_END || word_is(t, "}") || t->kind == TOK_RPAREN || t->kind == TOK_DSEMI) return 1;
     for (i = 0; i < nstops; i++) {
         if (word_is(t, stops[i])) return 1;
     }
@@ -216,6 +233,41 @@ static int parse_redir(parse_t *ps, lb_cmd_t *c) {
     lb_rd_kind rk = RD_IN;
     char *t;
     unsigned char *q;
+    if (k == TOK_FD) {
+        char *t;
+        unsigned char *q;
+        if (ps->i + 1 >= ps->toks->n || ps->toks->toks[ps->i + 1].kind != TOK_WORD) {
+            fail(ps, "syntax error near redirection");
+            return -1;
+        }
+        t = dup_bytes(ps->toks->toks[ps->i + 1].text);
+        q = dup_q(ps->toks->toks[ps->i + 1].quoted, ps->toks->toks[ps->i + 1].text);
+        if (!t || !q || cmd_add_redir(c, RD_FD, t, q) != 0) {
+            free(t);
+            free(q);
+            return -1;
+        }
+        ps->i += 2;
+        return 1;
+    }
+    if (k == TOK_DUP) {
+        char *t;
+        unsigned char *q;
+        if (ps->i + 1 >= ps->toks->n || ps->toks->toks[ps->i + 1].kind != TOK_WORD) {
+            fail(ps, "syntax error near redirection");
+            return -1;
+        }
+        t = dup_bytes(ps->toks->toks[ps->i + 1].text);
+        q = dup_q(ps->toks->toks[ps->i + 1].quoted, ps->toks->toks[ps->i + 1].text);
+        if (!t || !q || cmd_add_redir(c, RD_DUP, t, q) != 0) {
+            free(t);
+            free(q);
+            return -1;
+        }
+        c->rds[c->nrd - 1].dup_to = cur(ps)->text && cur(ps)->text[0] ? cur(ps)->text[0] - '0' : 1;
+        ps->i += 2;
+        return 1;
+    }
     if (k == TOK_ERR_TO_OUT) {
         if (cmd_add_redir(c, RD_ERR_TO_OUT, NULL, NULL) != 0) return -1;
         ps->i++;
@@ -262,6 +314,15 @@ static int parse_redir(parse_t *ps, lb_cmd_t *c) {
     return 1;
 }
 
+static int starts_compound(parse_t *ps) {
+    if (cur(ps)->kind == TOK_LPAREN) return 1;
+    if (word_is(cur(ps), "{") || word_is(cur(ps), "if") || word_is(cur(ps), "for") ||
+        word_is(cur(ps), "while") || word_is(cur(ps), "until") || word_is(cur(ps), "case") ||
+        word_is(cur(ps), "!"))
+        return 1;
+    return 0;
+}
+
 static int parse_pipeline(parse_t *ps, lb_pipeline_t *pipe) {
     if (pipeline_add(pipe) != 0) return -1;
     for (;;) {
@@ -272,18 +333,78 @@ static int parse_pipeline(parse_t *ps, lb_pipeline_t *pipe) {
             /* newlines inside a pipeline are not expected; treat as end */
             break;
         }
+        if (!c->compound && c->argc == 0 && c->nrd == 0 && starts_compound(ps)) {
+            c->compound = parse_stmt(ps, 1);
+            if (!c->compound || ps->failed) return -1;
+            continue;
+        }
+        if (c->compound) {
+            rr = parse_redir(ps, c);
+            if (rr < 0) return -1;
+            if (rr > 0) continue;
+            if (k == TOK_PIPE) {
+                ps->i++;
+                skip_nl(ps);
+                if (pipeline_add(pipe) != 0) return -1;
+                continue;
+            }
+            break;
+        }
         rr = parse_redir(ps, c);
         if (rr < 0) return -1;
         if (rr > 0) continue;
         if (k == TOK_WORD) {
             char *t = dup_bytes(cur(ps)->text);
             unsigned char *q = dup_q(cur(ps)->quoted, cur(ps)->text);
+            int bracket = 0;
             if (!t || !q || cmd_add_word(c, t, q) != 0) {
                 free(t);
                 free(q);
                 return -1;
             }
+            if (c->argc == 1 && t[0] == '[' && (t[1] == 0 || (t[1] == '[' && t[2] == 0)))
+                bracket = t[1] == '[' ? 2 : 1;
             ps->i++;
+            if (bracket) {
+                const char *end = bracket == 2 ? "]]" : "]";
+                while (cur(ps)->kind != TOK_END && cur(ps)->kind != TOK_NL && !word_is(cur(ps), end)) {
+                    const char *lit = NULL;
+                    char *wt;
+                    unsigned char *wq;
+                    if (cur(ps)->kind == TOK_WORD) {
+                        wt = dup_bytes(cur(ps)->text);
+                        wq = dup_q(cur(ps)->quoted, cur(ps)->text);
+                    } else {
+                        if (cur(ps)->kind == TOK_AND) lit = "&&";
+                        else if (cur(ps)->kind == TOK_OR) lit = "||";
+                        else if (cur(ps)->kind == TOK_IN) lit = "<";
+                        else if (cur(ps)->kind == TOK_OUT) lit = ">";
+                        else if (cur(ps)->kind == TOK_PIPE) lit = "|";
+                        else if (cur(ps)->kind == TOK_LPAREN) lit = "(";
+                        else if (cur(ps)->kind == TOK_RPAREN) lit = ")";
+                        else if (cur(ps)->kind == TOK_AMP) lit = "&";
+                        else break;
+                        wt = dup_bytes(lit);
+                        wq = calloc(strlen(lit) + 1, 1);
+                    }
+                    if (!wt || !wq || cmd_add_word(c, wt, wq) != 0) {
+                        free(wt);
+                        free(wq);
+                        return -1;
+                    }
+                    ps->i++;
+                }
+                if (word_is(cur(ps), end)) {
+                    char *wt = dup_bytes(cur(ps)->text);
+                    unsigned char *wq = dup_q(cur(ps)->quoted, cur(ps)->text);
+                    if (!wt || !wq || cmd_add_word(c, wt, wq) != 0) {
+                        free(wt);
+                        free(wq);
+                        return -1;
+                    }
+                    ps->i++;
+                }
+            }
             continue;
         }
         if (k == TOK_PIPE) {
@@ -300,7 +421,7 @@ static int parse_pipeline(parse_t *ps, lb_pipeline_t *pipe) {
     }
     {
         lb_cmd_t *c = &pipe->cmds[pipe->ncmd - 1];
-        if (c->argc == 0 && c->nrd == 0) {
+        if (c->argc == 0 && c->nrd == 0 && !c->compound) {
             fail(ps, "syntax error near unexpected token");
             return -1;
         }
@@ -343,12 +464,12 @@ static lb_stmt_t *parse_stmt(parse_t *ps, int cmdstart) {
         if (inner) inner->bang = !inner->bang;
         return inner;
     }
-    if (cur(ps)->kind == TOK_LBRACE) {
+    if (word_is(cur(ps), "{")) {
         static const char *none[] = {NULL};
         st->kind = ST_GROUP;
         ps->i++;
         st->body = parse_list(ps, none, 0);
-        if (cur(ps)->kind != TOK_RBRACE) {
+        if (!word_is(cur(ps), "}")) {
             fail(ps, "syntax error near brace");
             return st;
         }
@@ -570,13 +691,13 @@ static lb_stmt_t *parse_stmt(parse_t *ps, int cmdstart) {
         st->name = dup_bytes(cur(ps)->text);
         ps->i += 3;
         skip_nl(ps);
-        if (cur(ps)->kind != TOK_LBRACE) {
+        if (!word_is(cur(ps), "{")) {
             fail(ps, "syntax error near function");
             return st;
         }
         ps->i++;
         st->body = parse_list(ps, none, 0);
-        if (cur(ps)->kind != TOK_RBRACE) {
+        if (!word_is(cur(ps), "}")) {
             fail(ps, "syntax error near function");
             return st;
         }
@@ -592,6 +713,7 @@ static lb_list_t *parse_list(parse_t *ps, const char *const *stops, int nstops) 
     lb_list_t *list = new_list();
     lb_conn_t pending = CONN_SEQ;
     int need_cmd = 0;
+    int saw_cmd = 0;
     if (!list) {
         fail(ps, "out of memory");
         return NULL;
@@ -599,7 +721,19 @@ static lb_list_t *parse_list(parse_t *ps, const char *const *stops, int nstops) 
     skip_nl(ps);
     while (!ps->failed && !at_stop(ps, stops, nstops)) {
         lb_stmt_t *st;
-        if (cur(ps)->kind == TOK_SEMI || cur(ps)->kind == TOK_NL) {
+        if (cur(ps)->kind == TOK_SEMI) {
+            if (!saw_cmd) {
+                fail(ps, "syntax error near unexpected token ';'");
+                break;
+            }
+            saw_cmd = 0;
+            ps->i++;
+            skip_nl(ps);
+            pending = CONN_SEQ;
+            continue;
+        }
+        if (cur(ps)->kind == TOK_NL) {
+            saw_cmd = 0;
             ps->i++;
             skip_nl(ps);
             pending = CONN_SEQ;
@@ -614,11 +748,32 @@ static lb_list_t *parse_list(parse_t *ps, const char *const *stops, int nstops) 
             fail(ps, "out of memory");
             break;
         }
+        saw_cmd = 1;
+        {
+            lb_cmd_t tmp;
+            int rr;
+            memset(&tmp, 0, sizeof(tmp));
+            while ((rr = parse_redir(ps, &tmp)) > 0) {
+            }
+            if (rr < 0) {
+                int j;
+                for (j = 0; j < tmp.nrd; j++) {
+                    free(tmp.rds[j].target);
+                    free(tmp.rds[j].quoted);
+                    free(tmp.rds[j].hdoc);
+                }
+                free(tmp.rds);
+                break;
+            }
+            st->rds = tmp.rds;
+            st->nrd = tmp.nrd;
+        }
         if (ps->failed) break;
         need_cmd = 0;
         if (cur(ps)->kind == TOK_AND || cur(ps)->kind == TOK_OR) {
             pending = cur(ps)->kind == TOK_AND ? CONN_AND : CONN_OR;
             need_cmd = 1;
+            saw_cmd = 0;
             ps->i++;
             skip_nl(ps);
             if (at_stop(ps, stops, nstops) || cur(ps)->kind == TOK_END) {
@@ -643,12 +798,17 @@ static lb_list_t *parse_list(parse_t *ps, const char *const *stops, int nstops) 
             st->background = 1;
             pending = CONN_SEQ;
             ps->i++;
+            if (cur(ps)->kind == TOK_SEMI) {
+                fail(ps, "syntax error near unexpected token ';'");
+                break;
+            }
             skip_nl(ps);
+            saw_cmd = 0;
             continue;
         }
         pending = CONN_SEQ;
         if (!at_stop(ps, stops, nstops) && cur(ps)->kind != TOK_END &&
-            cur(ps)->kind != TOK_RBRACE && cur(ps)->kind != TOK_SEMI &&
+            !word_is(cur(ps), "}") && cur(ps)->kind != TOK_SEMI &&
             cur(ps)->kind != TOK_NL && cur(ps)->kind != TOK_AND && cur(ps)->kind != TOK_OR) {
             /* next statement may follow only after a separator; if another word remains, continue as sequence? */
             if (need_cmd) fail(ps, "syntax error near unexpected token");
@@ -660,7 +820,7 @@ static lb_list_t *parse_list(parse_t *ps, const char *const *stops, int nstops) 
             if (!word_is(cur(ps), "then") && !word_is(cur(ps), "do") && !word_is(cur(ps), "else") &&
                 !word_is(cur(ps), "elif") && !word_is(cur(ps), "fi") && !word_is(cur(ps), "done") &&
                 !word_is(cur(ps), "esac") &&
-                cur(ps)->kind != TOK_RBRACE && cur(ps)->kind != TOK_RPAREN && cur(ps)->kind != TOK_DSEMI &&
+                !word_is(cur(ps), "}") && cur(ps)->kind != TOK_RPAREN && cur(ps)->kind != TOK_DSEMI &&
                 cur(ps)->kind != TOK_AMP) {
                 fail(ps, "syntax error near unexpected token");
                 break;
@@ -672,6 +832,21 @@ static lb_list_t *parse_list(parse_t *ps, const char *const *stops, int nstops) 
 }
 
 static lb_list_t *clone_list_inner(const lb_list_t *src);
+
+static lb_list_t *new_list(void);
+
+static void free_one_stmt(lb_stmt_t *st) {
+    lb_list_t *list;
+    if (!st) return;
+    list = new_list();
+    if (!list) return;
+    if (list_add(list, st, CONN_SEQ) != 0) {
+        free(list);
+        return;
+    }
+    lb_list_free(list);
+    free(list);
+}
 
 static lb_pipeline_t clone_pipe(const lb_pipeline_t *p) {
     lb_pipeline_t o;
@@ -686,10 +861,30 @@ static lb_pipeline_t clone_pipe(const lb_pipeline_t *p) {
             unsigned char *q = dup_q(p->cmds[i].quoted[j], p->cmds[i].argv_raw[j]);
             cmd_add_word(c, t, q);
         }
+        if (p->cmds[i].compound) {
+            lb_list_t *wrap = new_list();
+            lb_list_t *cl = NULL;
+            if (wrap && list_add(wrap, p->cmds[i].compound, CONN_SEQ) == 0)
+                cl = clone_list_inner(wrap);
+            if (wrap) {
+                wrap->items[0] = NULL;
+                lb_list_free(wrap);
+                free(wrap);
+            }
+            if (cl && cl->n) {
+                c->compound = cl->items[0];
+                cl->items[0] = NULL;
+            }
+            if (cl) {
+                lb_list_free(cl);
+                free(cl);
+            }
+        }
         for (j = 0; j < p->cmds[i].nrd; j++) {
             char *t = p->cmds[i].rds[j].target ? dup_bytes(p->cmds[i].rds[j].target) : NULL;
             unsigned char *q = p->cmds[i].rds[j].quoted ? dup_q(p->cmds[i].rds[j].quoted, p->cmds[i].rds[j].target) : NULL;
             cmd_add_redir(c, p->cmds[i].rds[j].kind, t, q);
+            c->rds[c->nrd - 1].dup_to = p->cmds[i].rds[j].dup_to;
             if (p->cmds[i].rds[j].hdoc) {
                 c->rds[c->nrd - 1].hdoc = dup_bytes(p->cmds[i].rds[j].hdoc);
                 c->rds[c->nrd - 1].hdoc_expand = p->cmds[i].rds[j].hdoc_expand;
@@ -749,6 +944,17 @@ static lb_list_t *clone_list_inner(const lb_list_t *src) {
             }
         }
         if (s->name) d->name = dup_bytes(s->name);
+        if (s->nrd) {
+            int r;
+            d->rds = calloc((size_t)s->nrd, sizeof(lb_redir_t));
+            d->nrd = s->nrd;
+            for (r = 0; r < s->nrd; r++) {
+                d->rds[r] = s->rds[r];
+                d->rds[r].target = s->rds[r].target ? dup_bytes(s->rds[r].target) : NULL;
+                d->rds[r].quoted = s->rds[r].quoted && s->rds[r].target ? dup_q(s->rds[r].quoted, s->rds[r].target) : NULL;
+                d->rds[r].hdoc = s->rds[r].hdoc ? dup_bytes(s->rds[r].hdoc) : NULL;
+            }
+        }
         for (j = 0; j < s->nwords; j++) add_word_raw(d, s->words[j], s->wquoted[j]);
         list_add(o, d, src->conns[i]);
     }
@@ -765,7 +971,7 @@ int lb_parse(const lb_toklist_t *toks, lb_script_t *out, char *err, size_t errn)
     ps.errn = errn;
     list = parse_list(&ps, NULL, 0);
     if (!list) return -1;
-    if (!ps.failed && cur(&ps)->kind != TOK_END && cur(&ps)->kind != TOK_RBRACE && cur(&ps)->kind != TOK_RPAREN) {
+    if (!ps.failed && cur(&ps)->kind != TOK_END && !word_is(cur(&ps), "}") && cur(&ps)->kind != TOK_RPAREN) {
         skip_nl(&ps);
         if (cur(&ps)->kind != TOK_END) {
             fail(&ps, "syntax error near unexpected token");

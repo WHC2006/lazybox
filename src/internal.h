@@ -45,6 +45,7 @@ typedef struct {
     int func_cap;
     int errexit;
     int nounset;
+    int noclobber;
     int loop_depth;
     int break_n;
     int cont_n;
@@ -69,9 +70,15 @@ typedef struct {
     int keep_fds;
     void *locals;
     int vars_pending;
+    int no_glob;
+    int subst_status;
+    int subst_seen;
+    int in_source;
 } lb_ctx_t;
 
 void lb_local_leave(lb_ctx_t *ctx, int depth);
+
+void lb_sh_run_exit_trap(lb_ctx_t *ctx);
 
 int lb_pos_count(const lb_ctx_t *ctx);
 const char *lb_pos_get(const lb_ctx_t *ctx, int idx);

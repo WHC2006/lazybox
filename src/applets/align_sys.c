@@ -224,7 +224,11 @@ int lb_applet_mim(lb_ctx_t *ctx, int argc, char **argv) {
 }
 
 int lb_applet_lash(lb_ctx_t *ctx, int argc, char **argv) {
-    if (argc >= 3 && strcmp(argv[1], "-c") == 0) return lb_sh_exec_line(ctx, argv[2]);
+    if (argc >= 3 && strcmp(argv[1], "-c") == 0) {
+        int rc = lb_sh_exec_line(ctx, argv[2]);
+        lb_sh_run_exit_trap(ctx);
+        return rc;
+    }
     if (argc >= 2 && argv[1][0] != '-') return lb_sh_run_file(ctx, argv[1]);
     return lb_sh_run_stdin(ctx);
 }
