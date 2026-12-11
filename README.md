@@ -1,6 +1,14 @@
 # lazybox
 
-A small C11 multi-call utility and shell, split into an OS adaptation layer (`lb_pal`), a shell (`lb_sh`), and in-process applets.
+lazybox is a busybox-shaped multi-call binary written in C11: one executable that
+also answers to `sh`, `ls`, `grep`, `sed`, `awk`, `diff`, `tar`, `gzip` and ~100
+other names. It is layered as a platform adaptation layer (`lb_pal`), a shell
+(`lb_sh`) and in-process applets, so the same source builds for Linux, Windows
+and Android from one Makefile and can also be embedded as a library. The
+utilities are in-tree rather than wrapped: the DEFLATE codec behind `gzip`, the
+awk interpreter and the `diff` engine are its own code (only regex comes from
+vendored TRE), and `make check` runs the slice, shell and end-to-end suites on
+the host or under wine.
 
 License: MIT. See [LICENSE](LICENSE). Vendored TRE keeps its own notices under `vendor/tre-regex`.
 
