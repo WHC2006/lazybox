@@ -72,7 +72,12 @@ Applets:
 `ifconfig`, `ip`, `udhcpc`, `ping`,
 `dd`, `df`, `stat`, `readlink`, `realpath`, `mktemp`, `id`, `whoami`, `tty`,
 `stty`, `setsid`, `cttyhack`, `groups`, `nohup`, `nice`, `timeout`, `pgrep`, `pkill`,
-`lsmod`, `du`, `blkid`, `cpio` (`-i`, `-t`, `-o`), `hwclock`, `logger`, `route`, `wget`, `nc`.
+`lsmod`, `du`, `blkid`, `cpio` (`-i`, `-t`, `-o`), `hwclock`, `logger`, `route`, `wget`, `nc`,
+`pwd`, `printenv`, `test`, `install`, `mkfifo`, `unlink`, `link`, `truncate`, `fsync`,
+`tac`, `nl`, `paste`, `fold`, `expand`, `unexpand`, `rev`, `comm`, `split`, `cmp`, `strings`,
+`od`, `hexdump`, `hd`, `cksum`, `sum`, `sha1sum`, `sha512sum`,
+`base64`, `base32`, `uuencode`, `uudecode`, `dos2unix`, `unix2dos`,
+`usleep`, `nproc`, `arch`, `hostid`, `logname`, `clear`, `getopt`.
 
 `lazybox --install DIR` creates `sh`, `init`, and command links in `DIR`.
 A binary named `sh`, `-sh`, `ash`, or `-ash` starts the shell. A binary named `init` runs `init`.

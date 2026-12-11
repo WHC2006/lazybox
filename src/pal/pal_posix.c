@@ -1741,6 +1741,89 @@ int lb_tcp_relay(const char *host, int port, int listen_mode, int fd_in, int fd_
     return 0;
 }
 
+int lb_mkfifo(const char *path, unsigned mode) {
+    if (mkfifo(path, mode ? mode : 0666) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+int lb_truncate(const char *path, long long size) {
+    if (truncate(path, (off_t)size) != 0) {
+        int fd;
+        off_t cur;
+        if (errno != ENOENT) {
+            set_err(strerror(errno));
+            return -1;
+        }
+        fd = open(path, O_RDWR | O_CREAT, 0666);
+        if (fd < 0) {
+            set_err(strerror(errno));
+            return -1;
+        }
+        if (ftruncate(fd, (off_t)size) != 0) {
+            set_err(strerror(errno));
+            close(fd);
+            return -1;
+        }
+        cur = lseek(fd, 0, SEEK_END);
+        (void)cur;
+        close(fd);
+    }
+    return 0;
+}
+
+int lb_fsync_path(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (fsync(fd) != 0) {
+        set_err(strerror(errno));
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    return 0;
+}
+
+int lb_nproc(void) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 1) return 1;
+    return (int)n;
+}
+
+int lb_hostid(char *buf, size_t n) {
+    char host[256];
+    unsigned long id = 0;
+    size_t i;
+    if (gethostname(host, sizeof(host)) != 0) snprintf(host, sizeof(host), "host");
+    host[sizeof(host) - 1] = 0;
+    for (i = 0; host[i]; i++) id = id * 33u + (unsigned char)host[i];
+    snprintf(buf, n, "%08lx", id & 0xffffffffUL);
+    return 0;
+}
+
+int lb_arch(char *buf, size_t n) {
+    struct utsname u;
+    if (uname(&u) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    snprintf(buf, n, "%s", u.machine);
+    return 0;
+}
+
+void lb_sleep_us(unsigned us) {
+    struct timespec ts;
+    ts.tv_sec = (time_t)(us / 1000000u);
+    ts.tv_nsec = (long)(us % 1000000u) * 1000L;
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
+    }
+}
+
 int lb_wait_any(int *pid, int *status) {
     int st = 0;
     pid_t p;

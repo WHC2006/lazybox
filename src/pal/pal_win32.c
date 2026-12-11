@@ -1179,3 +1179,78 @@ int lb_tcp_relay(const char *host, int port, int listen_mode, int fd_in, int fd_
     (void)host; (void)port; (void)listen_mode; (void)fd_in; (void)fd_out;
     return win_unsupported();
 }
+
+int lb_mkfifo(const char *path, unsigned mode) {
+    (void)path;
+    (void)mode;
+    return win_unsupported();
+}
+
+int lb_truncate(const char *path, long long size) {
+    int fd = lb_open(path, LB_O_RDWR, 0);
+    HANDLE h;
+    LARGE_INTEGER li;
+    if (fd < 0) {
+        fd = lb_open(path, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0666);
+        if (fd < 0) return -1;
+    }
+    h = (HANDLE)_get_osfhandle(fd);
+    li.QuadPart = size;
+    if (!SetFilePointerEx(h, li, NULL, FILE_BEGIN) || !SetEndOfFile(h)) {
+        lb_close(fd);
+        set_err("truncate failed");
+        return -1;
+    }
+    lb_close(fd);
+    return 0;
+}
+
+int lb_fsync_path(const char *path) {
+    int fd = lb_open(path, LB_O_RDWR, 0);
+    HANDLE h;
+    if (fd < 0) fd = lb_open(path, LB_O_RDONLY, 0);
+    if (fd < 0) return -1;
+    h = (HANDLE)_get_osfhandle(fd);
+    if (!FlushFileBuffers(h)) {
+        lb_close(fd);
+        set_err("fsync failed");
+        return -1;
+    }
+    lb_close(fd);
+    return 0;
+}
+
+int lb_nproc(void) {
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    if (info.dwNumberOfProcessors < 1) return 1;
+    return (int)info.dwNumberOfProcessors;
+}
+
+int lb_hostid(char *buf, size_t n) {
+    char name[128];
+    DWORD len = sizeof(name);
+    unsigned long id = 0;
+    size_t i;
+    if (!GetComputerNameA(name, &len)) snprintf(name, sizeof(name), "host");
+    for (i = 0; name[i]; i++) id = id * 33u + (unsigned char)name[i];
+    snprintf(buf, n, "%08lx", id & 0xffffffffUL);
+    return 0;
+}
+
+int lb_arch(char *buf, size_t n) {
+#if defined(__x86_64__) || defined(_M_X64)
+    snprintf(buf, n, "x86_64");
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    snprintf(buf, n, "aarch64");
+#elif defined(__i386__) || defined(_M_IX86)
+    snprintf(buf, n, "i686");
+#else
+    snprintf(buf, n, "unknown");
+#endif
+    return 0;
+}
+
+void lb_sleep_us(unsigned us) {
+    Sleep((us + 999u) / 1000u);
+}

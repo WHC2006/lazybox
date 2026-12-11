@@ -180,6 +180,13 @@ int lb_syslog(const char *msg);
 int lb_route_add(const char *dest, const char *gw, const char *dev);
 int lb_http_get(const char *url, char **body, size_t *len);
 int lb_tcp_relay(const char *host, int port, int listen_mode, int fd_in, int fd_out);
+int lb_mkfifo(const char *path, unsigned mode);
+int lb_truncate(const char *path, long long size);
+int lb_fsync_path(const char *path);
+int lb_nproc(void);
+int lb_hostid(char *buf, size_t n);
+int lb_arch(char *buf, size_t n);
+void lb_sleep_us(unsigned us);
 
 #ifdef __cplusplus
 }
