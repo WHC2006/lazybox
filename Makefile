@@ -1,5 +1,9 @@
 CC ?= gcc
 AR ?= ar
+# Cross tools for `make windows`; override to use a different mingw flavour
+# (CI uses the UCRT prefix, e.g. WIN_CC=x86_64-w64-mingw32ucrt-gcc).
+WIN_CC ?= x86_64-w64-mingw32-gcc
+WIN_AR ?= x86_64-w64-mingw32-ar
 CFLAGS ?= -std=c11 -Wall -Wextra -O2 -g
 CPPFLAGS ?=
 INCLUDES = -Iinclude -Isrc -Ivendor/tre-regex
@@ -40,13 +44,13 @@ liblazybox.a: $(HOST_SRC)
 windows: lazybox.exe liblazybox-win.a
 
 lazybox.exe: $(WIN_SRC) src/main.c
-	x86_64-w64-mingw32-gcc $(CFLAGS) $(CPPFLAGS) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -w \
+	$(WIN_CC) $(CFLAGS) $(CPPFLAGS) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -w \
 		-o $@ $(WIN_SRC) src/main.c -static
 
 liblazybox-win.a: $(WIN_SRC)
 	@mkdir -p build-win
-	x86_64-w64-mingw32-gcc $(CFLAGS) $(CPPFLAGS) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -c $(WIN_SRC)
-	x86_64-w64-mingw32-ar rcs $@ *.o
+	$(WIN_CC) $(CFLAGS) $(CPPFLAGS) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -c $(WIN_SRC)
+	$(WIN_AR) rcs $@ *.o
 	rm -f *.o
 
 # Newest NDK under the usual SDK locations, then the two environment
