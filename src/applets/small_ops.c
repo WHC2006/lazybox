@@ -290,8 +290,31 @@ int lb_applet_install(lb_ctx_t *ctx, int argc, char **argv) {
             mode = (int)strtol(argv[++i], NULL, 8);
         } else if (strcmp(argv[i], "-D") == 0) {
             make_dir = 1;
+        } else if (strcmp(argv[i], "-d") == 0) {
+            make_dir = 1;
+            if (!src) {
+                src = argv[i];
+            }
         } else if (!src) src = argv[i];
         else dst = argv[i];
+    }
+    if (make_dir && src && !dst && strcmp(src, "-d") != 0) {
+        if (lb_path_resolve(ctx, src, dp, sizeof(dp)) != 0) return 1;
+        if (lb_mkdir(dp) != 0) return fail_cmd(ctx, "install");
+        if (mode >= 0) lb_chmod(dp, (unsigned)mode);
+        return 0;
+    }
+    if (argc > 1 && strcmp(argv[1], "-d") == 0) {
+        for (i = 2; i < argc; i++) {
+            if (argv[i][0] == '-') {
+                if (strcmp(argv[i], "-m") == 0) i++;
+                continue;
+            }
+            if (lb_path_resolve(ctx, argv[i], dp, sizeof(dp)) != 0) return 1;
+            if (lb_mkdir(dp) != 0) return fail_cmd(ctx, "install");
+            if (mode >= 0) lb_chmod(dp, (unsigned)mode);
+        }
+        return 0;
     }
     if (!src || !dst) {
         lb_puts_fd(ctx->fd_err, "install: missing operand\n");
@@ -399,14 +422,16 @@ int lb_applet_tac(lb_ctx_t *ctx, int argc, char **argv) {
     return each_input(ctx, argc, argv, 1, do_tac, NULL);
 }
 
-static int do_nl(lb_ctx_t *ctx, const char *data, size_t n, void *arg) {
+static int nl_all;
+
+static int do_nl_all(lb_ctx_t *ctx, const char *data, size_t n, void *arg) {
     lines_t ls;
     int i, num = 1;
     (void)arg;
     if (split_lines(data, n, &ls) != 0) return 1;
     for (i = 0; i < ls.n; i++) {
         char line[32];
-        if (ls.v[i][0]) {
+        if (nl_all || ls.v[i][0]) {
             snprintf(line, sizeof(line), "%6d\t", num++);
             lb_puts_fd(ctx->fd_out, line);
         }
@@ -418,7 +443,13 @@ static int do_nl(lb_ctx_t *ctx, const char *data, size_t n, void *arg) {
 }
 
 int lb_applet_nl(lb_ctx_t *ctx, int argc, char **argv) {
-    return each_input(ctx, argc, argv, 1, do_nl, NULL);
+    int start = 1;
+    nl_all = 0;
+    if (argc >= 3 && strcmp(argv[1], "-b") == 0 && strcmp(argv[2], "a") == 0) {
+        nl_all = 1;
+        start = 3;
+    }
+    return each_input(ctx, argc, argv, start, do_nl_all, NULL);
 }
 
 int lb_applet_paste(lb_ctx_t *ctx, int argc, char **argv) {
@@ -663,6 +694,7 @@ int lb_applet_comm(lb_ctx_t *ctx, int argc, char **argv) {
 
 int lb_applet_split(lb_ctx_t *ctx, int argc, char **argv) {
     int lines_per = 1000;
+    int bytes_per = 0;
     const char *prefix = "x";
     const char *input = NULL;
     int i;
@@ -673,12 +705,35 @@ int lb_applet_split(lb_ctx_t *ctx, int argc, char **argv) {
     int file_no = 0;
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-l") == 0 && i + 1 < argc) lines_per = atoi(argv[++i]);
+        else if (strcmp(argv[i], "-b") == 0 && i + 1 < argc) bytes_per = atoi(argv[++i]);
         else if (!input) input = argv[i];
         else prefix = argv[i];
     }
     if (lines_per < 1) lines_per = 1000;
     data = input ? slurp_arg(ctx, input, &n) : slurp_fd(ctx->fd_in, &n);
     if (!data) return 1;
+    if (bytes_per > 0) {
+        size_t off = 0;
+        int file_no_b = 0;
+        while (off < n || (n == 0 && file_no_b == 0)) {
+            char name[LB_PATH_MAX];
+            size_t take = n - off;
+            int a = file_no_b / 26;
+            int b = file_no_b % 26;
+            if (take > (size_t)bytes_per) take = (size_t)bytes_per;
+            if (a > 25) a = 25;
+            snprintf(name, sizeof(name), "%s%c%c", prefix, 'a' + a, 'a' + b);
+            if (write_path(ctx, name, data + off, take) != 0) {
+                free(data);
+                return 1;
+            }
+            off += take;
+            file_no_b++;
+            if (n == 0) break;
+        }
+        free(data);
+        return 0;
+    }
     if (split_lines(data, n, &ls) != 0) {
         free(data);
         return 1;
@@ -861,6 +916,37 @@ static int dump_inputs(lb_ctx_t *ctx, int argc, char **argv, int start, int cano
 }
 
 int lb_applet_od(lb_ctx_t *ctx, int argc, char **argv) {
+    int i, chars = 0, hex = 0, start = 1;
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-c") == 0) {
+            chars = 1;
+            start = i + 1;
+        } else if (strcmp(argv[i], "-x") == 0) {
+            hex = 1;
+            start = i + 1;
+        }
+    }
+    (void)hex;
+    if (chars) {
+        size_t n = 0;
+        char *data;
+        size_t k;
+        if (start < argc) data = slurp_arg(ctx, argv[start], &n);
+        else data = slurp_fd(ctx->fd_in, &n);
+        if (!data) return 1;
+        for (k = 0; k < n; k++) {
+            unsigned char c = (unsigned char)data[k];
+            char out[8];
+            if (c == '\n') snprintf(out, sizeof(out), "  \\n");
+            else if (c == '\t') snprintf(out, sizeof(out), "  \\t");
+            else if (c >= 32 && c < 127) snprintf(out, sizeof(out), "   %c", c);
+            else snprintf(out, sizeof(out), " %03o", c);
+            lb_puts_fd(ctx->fd_out, out);
+        }
+        lb_puts_fd(ctx->fd_out, "\n");
+        free(data);
+        return 0;
+    }
     return dump_inputs(ctx, argc, argv, 1, 0);
 }
 

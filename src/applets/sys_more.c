@@ -99,22 +99,42 @@ int lb_applet_dd(lb_ctx_t *ctx, int argc, char **argv) {
     return 0;
 }
 
+static int df_human;
+
+static void size_human(unsigned long kb, char *out, size_t n) {
+    if (kb >= 1024UL * 1024UL) snprintf(out, n, "%.1fG", (double)kb / (1024.0 * 1024.0));
+    else if (kb >= 1024UL) snprintf(out, n, "%.1fM", (double)kb / 1024.0);
+    else snprintf(out, n, "%luK", kb);
+}
+
 static int df_one(lb_ctx_t *ctx, const char *shown, const char *path) {
     unsigned long total = 0, avail = 0;
     char line[LB_PATH_MAX + 80];
+    char a[32], b[32];
     if (lb_fs_usage(path, &total, &avail) != 0) return fail_cmd(ctx, "df");
-    snprintf(line, sizeof(line), "%s %lu %lu\n", shown, total, avail);
+    if (df_human) {
+        size_human(total, a, sizeof(a));
+        size_human(avail, b, sizeof(b));
+        snprintf(line, sizeof(line), "%s %s %s\n", shown, a, b);
+    } else {
+        snprintf(line, sizeof(line), "%s %lu %lu\n", shown, total, avail);
+    }
     return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
 }
 
 int lb_applet_df(lb_ctx_t *ctx, int argc, char **argv) {
-    int i, rc = 0;
-    if (argc < 2) {
+    int i, rc = 0, start = 1;
+    df_human = 0;
+    if (argc > 1 && strcmp(argv[1], "-h") == 0) {
+        df_human = 1;
+        start = 2;
+    }
+    if (start >= argc) {
         char path[LB_PATH_MAX];
         if (lb_path_resolve(ctx, ".", path, sizeof(path)) != 0) return 1;
         return df_one(ctx, ".", path);
     }
-    for (i = 1; i < argc; i++) {
+    for (i = start; i < argc; i++) {
         char path[LB_PATH_MAX];
         if (lb_path_resolve(ctx, argv[i], path, sizeof(path)) != 0) {
             rc = 1;
@@ -126,18 +146,50 @@ int lb_applet_df(lb_ctx_t *ctx, int argc, char **argv) {
 }
 
 int lb_applet_stat(lb_ctx_t *ctx, int argc, char **argv) {
-    int i, rc = 0;
-    if (argc < 2) {
+    int i, rc = 0, start = 1;
+    const char *fmt = NULL;
+    if (argc >= 3 && strcmp(argv[1], "-c") == 0) {
+        fmt = argv[2];
+        start = 3;
+    }
+    if (start >= argc) {
         lb_puts_fd(ctx->fd_err, "stat: missing operand\n");
         return 1;
     }
-    for (i = 1; i < argc; i++) {
+    for (i = start; i < argc; i++) {
         char path[LB_PATH_MAX];
         lb_stat_t st;
         char line[LB_PATH_MAX + 128];
         if (lb_path_resolve(ctx, argv[i], path, sizeof(path)) != 0 || lb_lstat(path, &st) != 0) {
             fail_cmd(ctx, "stat");
             rc = 1;
+            continue;
+        }
+        if (fmt) {
+            const char *p = fmt;
+            while (*p) {
+                if (p[0] == '%' && p[1]) {
+                    if (p[1] == 'n') lb_puts_fd(ctx->fd_out, argv[i]);
+                    else if (p[1] == 's') {
+                        snprintf(line, sizeof(line), "%lld", (long long)st.size);
+                        lb_puts_fd(ctx->fd_out, line);
+                    } else if (p[1] == 'a') {
+                        snprintf(line, sizeof(line), "%o", st.mode & 07777);
+                        lb_puts_fd(ctx->fd_out, line);
+                    } else if (p[1] == 'u') {
+                        snprintf(line, sizeof(line), "%d", st.uid);
+                        lb_puts_fd(ctx->fd_out, line);
+                    } else if (p[1] == 'g') {
+                        snprintf(line, sizeof(line), "%d", st.gid);
+                        lb_puts_fd(ctx->fd_out, line);
+                    }
+                    p += 2;
+                    continue;
+                }
+                lb_write_all(ctx->fd_out, p, 1);
+                p++;
+            }
+            lb_puts_fd(ctx->fd_out, "\n");
             continue;
         }
         snprintf(line, sizeof(line), "File: %s\nSize: %lld\nMode: %o\nUid: %d\nGid: %d\n",
@@ -233,9 +285,27 @@ int lb_applet_id(lb_ctx_t *ctx, int argc, char **argv) {
     int uid = 0, euid = 0, gid = 0, egid = 0;
     char user[128];
     char line[256];
-    (void)argc;
-    (void)argv;
+    int want_u = 0, want_g = 0, want_n = 0, i;
     if (lb_identity(&uid, &euid, &gid, &egid, user, sizeof(user)) != 0) return fail_cmd(ctx, "id");
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (a[0] != '-') continue;
+        for (a++; *a; a++) {
+            if (*a == 'u') want_u = 1;
+            else if (*a == 'g') want_g = 1;
+            else if (*a == 'n') want_n = 1;
+        }
+    }
+    if (want_u) {
+        if (want_n) snprintf(line, sizeof(line), "%s\n", user);
+        else snprintf(line, sizeof(line), "%d\n", uid);
+        return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
+    }
+    if (want_g) {
+        if (want_n) snprintf(line, sizeof(line), "%d\n", gid);
+        else snprintf(line, sizeof(line), "%d\n", gid);
+        return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
+    }
     snprintf(line, sizeof(line), "uid=%d gid=%d euid=%d egid=%d %s\n", uid, gid, euid, egid, user);
     return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
 }

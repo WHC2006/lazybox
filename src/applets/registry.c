@@ -11,6 +11,8 @@ static const lb_applet_ent_t applets[] = {
     {"cat", lb_applet_cat},
     {"ls", lb_applet_ls},
     {"grep", lb_applet_grep},
+    {"egrep", lb_applet_grep},
+    {"fgrep", lb_applet_grep},
     {"mkdir", lb_applet_mkdir},
     {"touch", lb_applet_touch},
     {"cp", lb_applet_cp},

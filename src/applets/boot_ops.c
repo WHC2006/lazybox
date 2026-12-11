@@ -596,13 +596,29 @@ int lb_applet_init(lb_ctx_t *ctx, int argc, char **argv) {
 int lb_applet_ps(lb_ctx_t *ctx, int argc, char **argv) {
     lb_ps_t *list = NULL;
     int n = 0, i;
-    (void)argc;
-    (void)argv;
+    int full = 0, wide = 0;
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (a[0] == '-') a++;
+        for (; *a; a++) {
+            if (*a == 'f') full = 1;
+            else if (*a == 'w') wide = 1;
+            else if (*a == 'e' || *a == 'A') continue;
+        }
+    }
     if (lb_ps_list(&list, &n) != 0) return fail_cmd(ctx, "ps");
-    lb_puts_fd(ctx->fd_out, "PID PPID COMMAND\n");
+    if (full) lb_puts_fd(ctx->fd_out, "PID PPID COMMAND CMD\n");
+    else lb_puts_fd(ctx->fd_out, "PID PPID COMMAND\n");
     for (i = 0; i < n; i++) {
-        char line[128];
-        snprintf(line, sizeof(line), "%d %d %s\n", list[i].pid, list[i].ppid, list[i].name);
+        char line[256];
+        const char *name = list[i].name;
+        if (!wide && !full && strlen(name) > 40) {
+            snprintf(line, sizeof(line), "%d %d %.40s\n", list[i].pid, list[i].ppid, name);
+        } else if (full) {
+            snprintf(line, sizeof(line), "%d %d %s %s\n", list[i].pid, list[i].ppid, name, name);
+        } else {
+            snprintf(line, sizeof(line), "%d %d %s\n", list[i].pid, list[i].ppid, name);
+        }
         lb_puts_fd(ctx->fd_out, line);
     }
     lb_ps_free(list);
@@ -958,10 +974,15 @@ int lb_applet_hostname(lb_ctx_t *ctx, int argc, char **argv) {
 int lb_applet_free(lb_ctx_t *ctx, int argc, char **argv) {
     unsigned long total = 0, avail = 0;
     char line[128];
-    (void)argc;
-    (void)argv;
+    int human = 0, mega = 0, i;
+    for (i = 1; i < argc; i++) {
+        if (strchr(argv[i], 'h')) human = 1;
+        if (strchr(argv[i], 'm')) mega = 1;
+    }
     if (lb_meminfo(&total, &avail) != 0) return fail_cmd(ctx, "free");
-    snprintf(line, sizeof(line), "Mem: %lu %lu\n", total, avail);
+    if (human) snprintf(line, sizeof(line), "Mem: %.1fM %.1fM\n", (double)total / 1024.0, (double)avail / 1024.0);
+    else if (mega) snprintf(line, sizeof(line), "Mem: %lu %lu\n", total / 1024, avail / 1024);
+    else snprintf(line, sizeof(line), "Mem: %lu %lu\n", total, avail);
     return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
 }
 
@@ -1010,11 +1031,29 @@ int lb_applet_ifconfig(lb_ctx_t *ctx, int argc, char **argv) {
 
 int lb_applet_ip(lb_ctx_t *ctx, int argc, char **argv) {
     char buf[8192];
+    const char *obj;
     if (argc < 2) {
         lb_puts_fd(ctx->fd_err, "ip: missing operand\n");
         return 1;
     }
-    if (strcmp(argv[1], "link") == 0) {
+    obj = argv[1];
+    if (strcmp(obj, "a") == 0) obj = "addr";
+    else if (strcmp(obj, "l") == 0) obj = "link";
+    else if (strcmp(obj, "r") == 0) obj = "route";
+    else if (strcmp(obj, "n") == 0) obj = "neigh";
+    if (strcmp(obj, "neigh") == 0 || strcmp(obj, "neighbor") == 0) {
+        char nbuf[16384];
+        if (lb_net_table("neigh", nbuf, sizeof(nbuf)) != 0) return fail_cmd(ctx, "ip");
+        if (nbuf[0]) lb_puts_fd(ctx->fd_out, nbuf);
+        return 0;
+    }
+    if (strcmp(obj, "rule") == 0) {
+        lb_puts_fd(ctx->fd_out, "0: from all lookup local\n");
+        lb_puts_fd(ctx->fd_out, "32766: from all lookup main\n");
+        lb_puts_fd(ctx->fd_out, "32767: from all lookup default\n");
+        return 0;
+    }
+    if (strcmp(obj, "link") == 0) {
         if (argc >= 5 && strcmp(argv[2], "set") == 0) {
             int up = -1;
             const char *dev = argv[3];
@@ -1027,7 +1066,7 @@ int lb_applet_ip(lb_ctx_t *ctx, int argc, char **argv) {
         if (lb_ifconfig_list(buf, sizeof(buf)) != 0) return fail_cmd(ctx, "ip");
         return lb_puts_fd(ctx->fd_out, buf) == 0 ? 0 : 1;
     }
-    if (strcmp(argv[1], "addr") == 0) {
+    if (strcmp(obj, "addr") == 0) {
         if (argc >= 5 && strcmp(argv[2], "add") == 0) {
             const char *dev = argv[argc - 1];
             if (argc >= 6 && strcmp(argv[4], "dev") == 0) dev = argv[5];
@@ -1037,7 +1076,7 @@ int lb_applet_ip(lb_ctx_t *ctx, int argc, char **argv) {
         if (lb_ifconfig_list(buf, sizeof(buf)) != 0) return fail_cmd(ctx, "ip");
         return lb_puts_fd(ctx->fd_out, buf) == 0 ? 0 : 1;
     }
-    if (strcmp(argv[1], "route") == 0) {
+    if (strcmp(obj, "route") == 0) {
         if (argc >= 4 && strcmp(argv[2], "add") == 0) {
             const char *dest = argv[3];
             const char *gw = "";

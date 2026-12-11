@@ -7,8 +7,19 @@
 
 int lb_applet_env(lb_ctx_t *ctx, int argc, char **argv) {
     int i;
-    (void)argc;
-    (void)argv;
+    int start = 1;
+    int empty = 0;
+    if (argc > 1 && strcmp(argv[1], "-i") == 0) {
+        empty = 1;
+        start = 2;
+    }
+    if (start < argc) {
+        if (empty) {
+            for (i = 0; i < ctx->var_n; i++) ctx->vars[i].exported = 0;
+        }
+        return lb_exec_argv(ctx, argc - start, argv + start);
+    }
+    (void)empty;
     for (i = 0; i < ctx->var_n; i++) {
         if (!ctx->vars[i].exported) continue;
         lb_puts_fd(ctx->fd_out, ctx->vars[i].name);
@@ -78,10 +89,18 @@ static int which_one(lb_ctx_t *ctx, const char *name, char *out, size_t n) {
 }
 
 int lb_applet_which(lb_ctx_t *ctx, int argc, char **argv) {
-    int i, rc = 0;
-    if (argc < 2) return 1;
-    for (i = 1; i < argc; i++) {
+    int i, rc = 0, start = 1, all = 0;
+    if (argc > 1 && strcmp(argv[1], "-a") == 0) {
+        all = 1;
+        start = 2;
+    }
+    if (start >= argc) return 1;
+    for (i = start; i < argc; i++) {
         char found[LB_PATH_MAX];
+        if (all && lb_applet_lookup(argv[i])) {
+            lb_puts_fd(ctx->fd_out, argv[i]);
+            lb_puts_fd(ctx->fd_out, "\n");
+        }
         if (which_one(ctx, argv[i], found, sizeof(found)) != 0) {
             rc = 1;
             continue;
@@ -103,7 +122,14 @@ int lb_applet_basename(lb_ctx_t *ctx, int argc, char **argv) {
     for (p = s; p < s + n; p++) {
         if (*p == '/' || *p == '\\') base = p + 1;
     }
-    lb_write_all(ctx->fd_out, base, (size_t)((s + n) - base));
+    {
+        size_t blen = (size_t)((s + n) - base);
+        if (argc >= 3) {
+            size_t sl = strlen(argv[2]);
+            if (sl > 0 && sl < blen && memcmp(base + blen - sl, argv[2], sl) == 0) blen -= sl;
+        }
+        lb_write_all(ctx->fd_out, base, blen);
+    }
     return lb_puts_fd(ctx->fd_out, "\n") == 0 ? 0 : 1;
 }
 

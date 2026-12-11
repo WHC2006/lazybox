@@ -6,10 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int cmp_name(const void *a, const void *b) {
-    return strcmp(*(char *const *)a, *(char *const *)b);
-}
-
 static void fmt_mode(const lb_stat_t *st, char out[11]) {
     unsigned m = st->mode;
     out[0] = st->is_lnk ? 'l' : (st->is_dir ? 'd' : '-');
@@ -47,18 +43,76 @@ static void fmt_time(int64_t t, char *out, size_t n) {
     snprintf(out, n, "%04d-%02d-%02d %02d:%02d", (int)y, (int)m, (int)d, hh, mm);
 }
 
-static int print_one(lb_ctx_t *ctx, const char *path, const char *name, int longfmt) {
+typedef struct {
+    int longfmt, all, almost, dir_as_file, recursive;
+    int human, inode, numeric, reverse, by_time, by_size, classify;
+} ls_opt_t;
+
+typedef struct {
+    char *name;
+    int64_t size;
+    int64_t mtime;
+} ls_ent_t;
+
+static ls_opt_t ls_sort;
+
+static void fmt_human(int64_t size, char *out, size_t n) {
+    if (size >= 1024LL * 1024 * 1024)
+        snprintf(out, n, "%.1fG", (double)size / (1024.0 * 1024.0 * 1024.0));
+    else if (size >= 1024 * 1024)
+        snprintf(out, n, "%.1fM", (double)size / (1024.0 * 1024.0));
+    else if (size >= 1024)
+        snprintf(out, n, "%.1fK", (double)size / 1024.0);
+    else
+        snprintf(out, n, "%lld", (long long)size);
+}
+
+static int cmp_ls(const void *a, const void *b) {
+    const ls_ent_t *ea = a;
+    const ls_ent_t *eb = b;
+    int c;
+    if (ls_sort.by_time) {
+        if (ea->mtime > eb->mtime) c = -1;
+        else if (ea->mtime < eb->mtime) c = 1;
+        else c = strcmp(ea->name, eb->name);
+    } else if (ls_sort.by_size) {
+        if (ea->size > eb->size) c = -1;
+        else if (ea->size < eb->size) c = 1;
+        else c = strcmp(ea->name, eb->name);
+    } else {
+        c = strcmp(ea->name, eb->name);
+    }
+    return ls_sort.reverse ? -c : c;
+}
+
+static int print_one_opt(lb_ctx_t *ctx, const char *path, const char *name, const ls_opt_t *opt) {
     lb_stat_t st;
-    char line[LB_PATH_MAX + 80];
+    char line[LB_PATH_MAX + 160];
     char mode[11];
     char when[32];
+    char sizebuf[32];
+    char shown[LB_PATH_MAX + 4];
+    char prefix[80];
     if (lb_lstat(path, &st) != 0) {
         snprintf(line, sizeof(line), "ls: %s: %s\n", name, lb_last_error());
         lb_puts_fd(ctx->fd_err, line);
         return 1;
     }
-    if (!longfmt) {
-        snprintf(line, sizeof(line), "%s\n", name);
+    snprintf(shown, sizeof(shown), "%s", name);
+    if (opt->classify) {
+        if (st.is_dir) strcat(shown, "/");
+        else if (!st.is_lnk && (st.mode & 0111)) strcat(shown, "*");
+    }
+    prefix[0] = 0;
+    if (opt->inode) snprintf(prefix, sizeof(prefix), "%lld ", (long long)st.ino);
+    if (opt->human) fmt_human(st.size, sizebuf, sizeof(sizebuf));
+    else snprintf(sizebuf, sizeof(sizebuf), "%lld", (long long)st.size);
+    if (!opt->longfmt && !opt->human) {
+        snprintf(line, sizeof(line), "%s%s\n", prefix, shown);
+        return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
+    }
+    if (!opt->longfmt) {
+        snprintf(line, sizeof(line), "%s%s %s\n", prefix, sizebuf, shown);
         return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
     }
     fmt_mode(&st, mode);
@@ -66,19 +120,25 @@ static int print_one(lb_ctx_t *ctx, const char *path, const char *name, int long
     if (st.is_lnk) {
         char target[LB_PATH_MAX];
         if (lb_readlink(path, target, sizeof(target)) == 0) {
-            snprintf(line, sizeof(line), "%s %lld %s %s -> %s\n", mode, (long long)st.size, when, name, target);
+            if (opt->numeric)
+                snprintf(line, sizeof(line), "%s%s %d %d %s %s %s -> %s\n", prefix, mode, st.uid, st.gid, sizebuf, when, shown, target);
+            else
+                snprintf(line, sizeof(line), "%s%s %s %s %s -> %s\n", prefix, mode, sizebuf, when, shown, target);
             return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
         }
     }
-    snprintf(line, sizeof(line), "%s %lld %s %s\n", mode, (long long)st.size, when, name);
+    if (opt->numeric)
+        snprintf(line, sizeof(line), "%s%s %d %d %s %s %s\n", prefix, mode, st.uid, st.gid, sizebuf, when, shown);
+    else
+        snprintf(line, sizeof(line), "%s%s %s %s %s\n", prefix, mode, sizebuf, when, shown);
     return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
 }
 
-static int list_dir(lb_ctx_t *ctx, const char *path, int longfmt, int all, int recursive, int depth);
+static int list_dir(lb_ctx_t *ctx, const char *path, const ls_opt_t *opt, int depth);
 
-static int list_dir(lb_ctx_t *ctx, const char *path, int longfmt, int all, int recursive, int depth) {
+static int list_dir(lb_ctx_t *ctx, const char *path, const ls_opt_t *opt, int depth) {
     lb_dir_t *dir = lb_opendir(path);
-    char **names = NULL;
+    ls_ent_t *ents = NULL;
     int n = 0, cap = 0, i, rc = 0;
     lb_dirent_t ent;
     if (!dir) {
@@ -89,15 +149,18 @@ static int list_dir(lb_ctx_t *ctx, const char *path, int longfmt, int all, int r
     }
     while (lb_readdir(dir, &ent) == 1) {
         char *copy;
-        if (!all && ent.name[0] == '.') continue;
+        char full[LB_PATH_MAX];
+        lb_stat_t st;
+        if (!opt->all && !opt->almost && ent.name[0] == '.') continue;
+        if (opt->almost && !opt->all && (strcmp(ent.name, ".") == 0 || strcmp(ent.name, "..") == 0)) continue;
         if (n == cap) {
             int ncap = cap ? cap * 2 : 16;
-            char **nn = realloc(names, (size_t)ncap * sizeof(char *));
+            ls_ent_t *nn = realloc(ents, (size_t)ncap * sizeof(ls_ent_t));
             if (!nn) {
                 rc = 1;
                 break;
             }
-            names = nn;
+            ents = nn;
             cap = ncap;
         }
         copy = malloc(strlen(ent.name) + 1);
@@ -106,37 +169,55 @@ static int list_dir(lb_ctx_t *ctx, const char *path, int longfmt, int all, int r
             break;
         }
         strcpy(copy, ent.name);
-        names[n++] = copy;
+        ents[n].name = copy;
+        ents[n].size = 0;
+        ents[n].mtime = 0;
+        if (lb_path_join(path, ent.name, full, sizeof(full)) == 0 && lb_lstat(full, &st) == 0) {
+            ents[n].size = st.size;
+            ents[n].mtime = st.mtime;
+        }
+        n++;
     }
     lb_closedir(dir);
-    if (names) qsort(names, (size_t)n, sizeof(char *), cmp_name);
+    ls_sort = *opt;
+    if (ents) qsort(ents, (size_t)n, sizeof(ls_ent_t), cmp_ls);
     for (i = 0; i < n; i++) {
         char full[LB_PATH_MAX];
         lb_stat_t st;
-        if (lb_path_join(path, names[i], full, sizeof(full)) != 0) rc = 1;
-        else if (print_one(ctx, full, names[i], longfmt) != 0) rc = 1;
-        else if (recursive && depth < 32 && lb_stat(full, &st) == 0 && st.is_dir) {
+        if (lb_path_join(path, ents[i].name, full, sizeof(full)) != 0) rc = 1;
+        else if (print_one_opt(ctx, full, ents[i].name, opt) != 0) rc = 1;
+        else if (opt->recursive && depth < 32 && lb_stat(full, &st) == 0 && st.is_dir) {
             lb_puts_fd(ctx->fd_out, "\n");
             lb_puts_fd(ctx->fd_out, full);
             lb_puts_fd(ctx->fd_out, ":\n");
-            if (list_dir(ctx, full, longfmt, all, recursive, depth + 1) != 0) rc = 1;
+            if (list_dir(ctx, full, opt, depth + 1) != 0) rc = 1;
         }
-        free(names[i]);
+        free(ents[i].name);
     }
-    free(names);
+    free(ents);
     return rc;
 }
 
 int lb_applet_ls(lb_ctx_t *ctx, int argc, char **argv) {
     lb_getopt_t g;
-    int longfmt = 0, all = 0, dir_as_file = 0, recursive = 0, opt, rc = 0, i, npaths = 0;
-    lb_getopt_init(&g, argc, argv, "la1dR");
+    ls_opt_t optv;
+    int opt, rc = 0, i, npaths = 0;
+    memset(&optv, 0, sizeof(optv));
+    lb_getopt_init(&g, argc, argv, "la1dRAhinrtSF");
     while ((opt = lb_getopt_next(&g)) != -1) {
-        if (opt == 'l') longfmt = 1;
-        else if (opt == 'a') all = 1;
-        else if (opt == '1') longfmt = 0;
-        else if (opt == 'd') dir_as_file = 1;
-        else if (opt == 'R') recursive = 1;
+        if (opt == 'l') optv.longfmt = 1;
+        else if (opt == 'a') optv.all = 1;
+        else if (opt == '1') optv.longfmt = 0;
+        else if (opt == 'd') optv.dir_as_file = 1;
+        else if (opt == 'R') optv.recursive = 1;
+        else if (opt == 'A') optv.almost = 1;
+        else if (opt == 'h') optv.human = 1;
+        else if (opt == 'i') optv.inode = 1;
+        else if (opt == 'n') optv.numeric = 1;
+        else if (opt == 'r') optv.reverse = 1;
+        else if (opt == 't') optv.by_time = 1;
+        else if (opt == 'S') optv.by_size = 1;
+        else if (opt == 'F') optv.classify = 1;
         else {
             lb_puts_fd(ctx->fd_err, "ls: invalid option\n");
             return 1;
@@ -146,7 +227,7 @@ int lb_applet_ls(lb_ctx_t *ctx, int argc, char **argv) {
     if (npaths == 0) {
         char path[LB_PATH_MAX];
         if (lb_path_resolve(ctx, ".", path, sizeof(path)) != 0) return 1;
-        return list_dir(ctx, path, longfmt, all, recursive, 0);
+        return list_dir(ctx, path, &optv, 0);
     }
     for (i = g.optind; i < argc; i++) {
         char path[LB_PATH_MAX];
@@ -162,13 +243,13 @@ int lb_applet_ls(lb_ctx_t *ctx, int argc, char **argv) {
             rc = 1;
             continue;
         }
-        if (st.is_dir && !dir_as_file) {
+        if (st.is_dir && !optv.dir_as_file) {
             if (npaths > 1) {
                 lb_puts_fd(ctx->fd_out, argv[i]);
                 lb_puts_fd(ctx->fd_out, ":\n");
             }
-            if (list_dir(ctx, path, longfmt, all, recursive, 0) != 0) rc = 1;
-        } else if (print_one(ctx, path, argv[i], longfmt) != 0) {
+            if (list_dir(ctx, path, &optv, 0) != 0) rc = 1;
+        } else if (print_one_opt(ctx, path, argv[i], &optv) != 0) {
             rc = 1;
         }
     }
@@ -233,14 +314,24 @@ int lb_applet_mkdir(lb_ctx_t *ctx, int argc, char **argv) {
 }
 
 int lb_applet_touch(lb_ctx_t *ctx, int argc, char **argv) {
-    int i, rc = 0;
+    int i, rc = 0, nocreate = 0, start = 1;
     if (argc < 2) {
         lb_puts_fd(ctx->fd_err, "touch: missing operand\n");
         return 1;
     }
-    for (i = 1; i < argc; i++) {
+    if (strcmp(argv[1], "-c") == 0) {
+        nocreate = 1;
+        start = 2;
+    }
+    for (i = start; i < argc; i++) {
         char path[LB_PATH_MAX];
-        if (lb_path_resolve(ctx, argv[i], path, sizeof(path)) != 0 || lb_touch(path) != 0) {
+        lb_stat_t st;
+        if (lb_path_resolve(ctx, argv[i], path, sizeof(path)) != 0) {
+            rc = 1;
+            continue;
+        }
+        if (nocreate && lb_stat(path, &st) != 0) continue;
+        if (lb_touch(path) != 0) {
             char line[LB_PATH_MAX + 64];
             snprintf(line, sizeof(line), "touch: %s: %s\n", argv[i], lb_last_error());
             lb_puts_fd(ctx->fd_err, line);
@@ -320,9 +411,10 @@ int lb_applet_cp(lb_ctx_t *ctx, int argc, char **argv) {
     char dest[LB_PATH_MAX];
     lb_stat_t ds;
     int dest_dir = 0;
-    lb_getopt_init(&g, argc, argv, "rR");
+    lb_getopt_init(&g, argc, argv, "rRfa");
     while ((opt = lb_getopt_next(&g)) != -1) {
-        if (opt == 'r' || opt == 'R') recursive = 1;
+        if (opt == 'r' || opt == 'R' || opt == 'a') recursive = 1;
+        else if (opt == 'f') continue;
         else {
             lb_puts_fd(ctx->fd_err, "cp: invalid option\n");
             return 1;
@@ -353,19 +445,19 @@ int lb_applet_cp(lb_ctx_t *ctx, int argc, char **argv) {
     return rc;
 }
 
-static int remove_path(const char *path, int recursive, int force) {
+static int remove_path_dir(const char *path, int recursive, int force, int dirs) {
     lb_stat_t st;
     if (lb_lstat(path, &st) != 0) return force ? 0 : -1;
     if (st.is_dir && !st.is_lnk) {
         lb_dir_t *dir;
         lb_dirent_t ent;
-        if (!recursive) return -1;
+        if (!recursive) return dirs ? lb_rmdir(path) : -1;
         dir = lb_opendir(path);
         if (!dir) return force ? 0 : -1;
         while (lb_readdir(dir, &ent) == 1) {
             char child[LB_PATH_MAX];
             if (lb_path_join(path, ent.name, child, sizeof(child)) != 0 ||
-                remove_path(child, 1, force) != 0) {
+                remove_path_dir(child, 1, force, dirs) != 0) {
                 lb_closedir(dir);
                 return -1;
             }
@@ -378,14 +470,16 @@ static int remove_path(const char *path, int recursive, int force) {
 
 static int copy_then_remove(const char *src, const char *dst) {
     if (copy_path(src, dst, 1) != 0) return -1;
-    return remove_path(src, 1, 0);
+    return remove_path_dir(src, 1, 0, 0);
 }
 
 int lb_applet_mv(lb_ctx_t *ctx, int argc, char **argv) {
-    int i, rc = 0, nsrc = argc - 1;
+    int i, rc = 0, nsrc, start = 1;
     char dest[LB_PATH_MAX];
     lb_stat_t ds;
     int dest_dir = 0;
+    if (argc > 1 && strcmp(argv[1], "-f") == 0) start = 2;
+    nsrc = argc - start;
     if (nsrc < 2) {
         lb_puts_fd(ctx->fd_err, "mv: missing operand\n");
         return 1;
@@ -396,7 +490,7 @@ int lb_applet_mv(lb_ctx_t *ctx, int argc, char **argv) {
         lb_puts_fd(ctx->fd_err, "mv: destination is not a directory\n");
         return 1;
     }
-    for (i = 1; i < argc - 1; i++) {
+    for (i = start; i < argc - 1; i++) {
         char src[LB_PATH_MAX], target[LB_PATH_MAX];
         if (lb_path_resolve(ctx, argv[i], src, sizeof(src)) != 0 ||
             dest_for(src, dest, dest_dir, target, sizeof(target)) != 0) {
@@ -415,11 +509,12 @@ int lb_applet_mv(lb_ctx_t *ctx, int argc, char **argv) {
 
 int lb_applet_rm(lb_ctx_t *ctx, int argc, char **argv) {
     lb_getopt_t g;
-    int opt, recursive = 0, force = 0, i, rc = 0;
-    lb_getopt_init(&g, argc, argv, "rfR");
+    int opt, recursive = 0, force = 0, dirs = 0, i, rc = 0;
+    lb_getopt_init(&g, argc, argv, "rfRd");
     while ((opt = lb_getopt_next(&g)) != -1) {
         if (opt == 'r' || opt == 'R') recursive = 1;
         else if (opt == 'f') force = 1;
+        else if (opt == 'd') dirs = 1;
         else {
             lb_puts_fd(ctx->fd_err, "rm: invalid option\n");
             return 1;
@@ -433,7 +528,7 @@ int lb_applet_rm(lb_ctx_t *ctx, int argc, char **argv) {
     for (i = g.optind; i < argc; i++) {
         char path[LB_PATH_MAX];
         if (lb_path_resolve(ctx, argv[i], path, sizeof(path)) != 0 ||
-            remove_path(path, recursive, force) != 0) {
+            remove_path_dir(path, recursive, force, dirs) != 0) {
             char line[LB_PATH_MAX + 64];
             snprintf(line, sizeof(line), "rm: %s: %s\n", argv[i], lb_last_error());
             lb_puts_fd(ctx->fd_err, line);
@@ -441,6 +536,28 @@ int lb_applet_rm(lb_ctx_t *ctx, int argc, char **argv) {
         }
     }
     return rc;
+}
+
+static int name_match(const char *pat, const char *name); 
+
+static int name_match_ci(const char *pat, const char *name, int icase) {
+    char pbuf[LB_PATH_MAX];
+    char nbuf[LB_PATH_MAX];
+    size_t i;
+    if (!icase) return name_match(pat, name);
+    for (i = 0; pat[i] && i + 1 < sizeof(pbuf); i++) {
+        char c = pat[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        pbuf[i] = c;
+    }
+    pbuf[i] = 0;
+    for (i = 0; name[i] && i + 1 < sizeof(nbuf); i++) {
+        char c = name[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        nbuf[i] = c;
+    }
+    nbuf[i] = 0;
+    return name_match(pbuf, nbuf);
 }
 
 static int name_match(const char *pat, const char *name) {
@@ -475,14 +592,32 @@ static int name_match(const char *pat, const char *name) {
 
 typedef struct {
     const char *name_pat;
-    int type; /* 0 any, 1 file, 2 dir */
+    const char *iname_pat;
+    const char *path_pat;
+    int type; /* 0 any, 1 file, 2 dir, 3 link */
     regex_t *re;
     const char *shown_root;
     int maxdepth;
+    int mindepth;
+    int print0;
+    int empty;
     int depth;
     char **exec_argv;
     int exec_argc;
 } find_opt_t;
+
+static int find_empty(const char *real, const lb_stat_t *st) {
+    if (st->is_dir && !st->is_lnk) {
+        lb_dir_t *dir = lb_opendir(real);
+        lb_dirent_t ent;
+        int any = 0;
+        if (!dir) return 0;
+        if (lb_readdir(dir, &ent) == 1) any = 1;
+        lb_closedir(dir);
+        return !any;
+    }
+    return st->size == 0;
+}
 
 static int find_walk(lb_ctx_t *ctx, const char *real, const char *shown, find_opt_t *opt, int depth) {
     lb_stat_t st;
@@ -490,8 +625,13 @@ static int find_walk(lb_ctx_t *ctx, const char *real, const char *shown, find_op
     int match = 1;
     if (lb_lstat(real, &st) != 0) return 1;
     if (opt->name_pat && !name_match(opt->name_pat, base)) match = 0;
+    if (opt->iname_pat && !name_match_ci(opt->iname_pat, base, 1)) match = 0;
+    if (opt->path_pat && !name_match(opt->path_pat, shown)) match = 0;
     if (opt->type == 1 && !st.is_reg) match = 0;
     if (opt->type == 2 && !st.is_dir) match = 0;
+    if (opt->type == 3 && !st.is_lnk) match = 0;
+    if (opt->empty && !find_empty(real, &st)) match = 0;
+    if (depth < opt->mindepth) match = 0;
     if (opt->re && regexec(opt->re, shown, 0, NULL, 0) != 0) match = 0;
     if (match) {
         if (opt->exec_argc > 0) {
@@ -515,7 +655,8 @@ static int find_walk(lb_ctx_t *ctx, const char *real, const char *shown, find_op
             free(owned);
         } else {
             lb_puts_fd(ctx->fd_out, shown);
-            lb_puts_fd(ctx->fd_out, "\n");
+            if (opt->print0) lb_write_all(ctx->fd_out, "", 1);
+            else lb_puts_fd(ctx->fd_out, "\n");
         }
     }
     if (st.is_dir && !st.is_lnk && (opt->maxdepth < 0 || depth < opt->maxdepth)) {
@@ -547,6 +688,18 @@ int lb_applet_find(lb_ctx_t *ctx, int argc, char **argv) {
     while (i < argc) {
         if (strcmp(argv[i], "-name") == 0 && i + 1 < argc) {
             opt.name_pat = argv[++i];
+        } else if (strcmp(argv[i], "-iname") == 0 && i + 1 < argc) {
+            opt.iname_pat = argv[++i];
+        } else if (strcmp(argv[i], "-path") == 0 && i + 1 < argc) {
+            opt.path_pat = argv[++i];
+        } else if (strcmp(argv[i], "-mindepth") == 0 && i + 1 < argc) {
+            opt.mindepth = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "-print") == 0) {
+            opt.print0 = 0;
+        } else if (strcmp(argv[i], "-print0") == 0) {
+            opt.print0 = 1;
+        } else if (strcmp(argv[i], "-empty") == 0) {
+            opt.empty = 1;
         } else if (strcmp(argv[i], "-maxdepth") == 0 && i + 1 < argc) {
             opt.maxdepth = atoi(argv[++i]);
         } else if (strcmp(argv[i], "-exec") == 0) {
@@ -565,6 +718,7 @@ int lb_applet_find(lb_ctx_t *ctx, int argc, char **argv) {
             i++;
             if (strcmp(argv[i], "f") == 0) opt.type = 1;
             else if (strcmp(argv[i], "d") == 0) opt.type = 2;
+            else if (strcmp(argv[i], "l") == 0) opt.type = 3;
             else {
                 lb_puts_fd(ctx->fd_err, "find: invalid type\n");
                 return 1;

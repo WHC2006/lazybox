@@ -794,6 +794,9 @@ static int tar_safe_name(const char *name) {
     return 1;
 }
 
+static int tar_to_stdout;
+static int tar_keep;
+
 static int tar_walk(mbuf_t *b, lb_ctx_t *ctx, const char *base, int create, int verbose, int list,
                     const char *target) {
     size_t off = 0;
@@ -867,8 +870,19 @@ static int tar_walk(mbuf_t *b, lb_ctx_t *ctx, const char *base, int create, int 
             } else if (lb_path_resolve(ctx, name, joined, sizeof(joined)) != 0) {
                 joined[0] = 0;
             }
-            if (joined[0]) {
+            if (tar_to_stdout && !list) {
+                if (size > 0 && off + (size_t)size <= b->n)
+                    write_all_fd(ctx->fd_out, b->p + off, (size_t)size);
+            } else if (joined[0]) {
                 int fd;
+                lb_stat_t exists;
+                if (tar_keep && lb_stat(joined, &exists) == 0) {
+                    if (size > 0) {
+                        off += (size_t)size;
+                        if (off % TAR_BLOCK) off += TAR_BLOCK - (off % TAR_BLOCK);
+                    }
+                    continue;
+                }
                 mkdir_parents(joined);
                 fd = lb_open(joined, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0644);
                 if (fd < 0) {
@@ -897,6 +911,8 @@ static int tar_walk(mbuf_t *b, lb_ctx_t *ctx, const char *base, int create, int 
 /* tar [-c|-x|-t] [-z] [-v] [-f ARCHIVE] [-C DIR] [NAME...] */
 int lb_applet_tar(lb_ctx_t *ctx, int argc, char **argv) {
     int create = 0, extract = 0, list = 0, gz = 0, verbose = 0;
+    tar_to_stdout = 0;
+    tar_keep = 0;
     const char *archive = NULL;
     const char *base = NULL;
     int i, rc = 0, nnames = 0;
@@ -929,6 +945,8 @@ int lb_applet_tar(lb_ctx_t *ctx, int argc, char **argv) {
                 else if (*o == 't') list = 1;
                 else if (*o == 'z') gz = 1;
                 else if (*o == 'v') verbose = 1;
+                else if (*o == 'O') tar_to_stdout = 1;
+                else if (*o == 'k') tar_keep = 1;
                 else if (*o == 'f') {
                     if (o[1]) {
                         archive = o + 1;

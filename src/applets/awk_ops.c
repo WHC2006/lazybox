@@ -1510,6 +1510,10 @@ int lb_applet_awk(lb_ctx_t *ctx, int argc, char **argv) {
             }
             continue;
         }
+        if (strcmp(a, "-e") == 0 && i + 1 < argc) {
+            prog_text = argv[++i];
+            continue;
+        }
         if (strcmp(a, "-f") == 0 && i + 1 < argc) {
             /* program from a file */
             char path[LB_PATH_MAX];

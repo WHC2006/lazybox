@@ -308,7 +308,7 @@ static int print_unified(lb_ctx_t *ctx, const char *name_a, const char *name_b, 
 }
 
 int lb_applet_diff(lb_ctx_t *ctx, int argc, char **argv) {
-    int unified = 0, brief = 0, optind = 1;
+    int unified = 0, brief = 0, recursive = 0, optind = 1;
     lines_t la, lb_;
     int fa, fb;
     char pa[LB_PATH_MAX], pb[LB_PATH_MAX];
@@ -325,6 +325,7 @@ int lb_applet_diff(lb_ctx_t *ctx, int argc, char **argv) {
         for (o++; *o; o++) {
             if (*o == 'u') unified = 1;
             else if (*o == 'q') brief = 1;
+            else if (*o == 'r') recursive = 1;
             else {
                 lb_puts_fd(ctx->fd_err, "diff: usage: diff [-u] [-q] FILE1 FILE2\n");
                 return 2;
@@ -340,6 +341,60 @@ int lb_applet_diff(lb_ctx_t *ctx, int argc, char **argv) {
         lb_path_resolve(ctx, argv[optind + 1], pb, sizeof(pb)) != 0) {
         lb_puts_fd(ctx->fd_err, "diff: bad path\n");
         return 2;
+    }
+    if (recursive) {
+        lb_stat_t sa, sb;
+        if (lb_stat(pa, &sa) == 0 && lb_stat(pb, &sb) == 0 && sa.is_dir && sb.is_dir) {
+            lb_dir_t *dir = lb_opendir(pa);
+            lb_dirent_t ent;
+            int differ = 0;
+            if (!dir) return 2;
+            while (lb_readdir(dir, &ent) == 1) {
+                char ca[LB_PATH_MAX], cb[LB_PATH_MAX];
+                size_t na = 0, nb = 0;
+                char *da, *db;
+                if (lb_path_join(pa, ent.name, ca, sizeof(ca)) != 0) continue;
+                if (lb_path_join(pb, ent.name, cb, sizeof(cb)) != 0) continue;
+                da = NULL;
+                db = NULL;
+                {
+                    int fa2 = lb_open(ca, LB_O_RDONLY, 0);
+                    int fb2 = lb_open(cb, LB_O_RDONLY, 0);
+                    if (fa2 < 0 || fb2 < 0) {
+                        differ = 1;
+                        if (fa2 >= 0) lb_close(fa2);
+                        if (fb2 >= 0) lb_close(fb2);
+                        continue;
+                    }
+                    {
+                        lines_t xa, xb;
+                        memset(&xa, 0, sizeof(xa));
+                        memset(&xb, 0, sizeof(xb));
+                        if (lines_read(fa2, &xa) == 0 && lines_read(fb2, &xb) == 0) {
+                            int nops2 = 0;
+                            int *ops2 = diff_script((const char **)xa.v, xa.n, (const char **)xb.v, xb.n, &nops2);
+                            int k2;
+                            if (ops2) {
+                                for (k2 = 0; k2 < nops2; k2++)
+                                    if (ops2[k2] != 0) differ = 1;
+                                free(ops2);
+                            }
+                        }
+                        lines_free(&xa);
+                        lines_free(&xb);
+                    }
+                    lb_close(fa2);
+                    lb_close(fb2);
+                }
+                (void)na;
+                (void)nb;
+                (void)da;
+                (void)db;
+            }
+            lb_closedir(dir);
+            if (differ) lb_puts_fd(ctx->fd_out, "Files differ\n");
+            return differ ? 1 : 0;
+        }
     }
     fa = lb_open(pa, LB_O_RDONLY, 0);
     if (fa < 0) {

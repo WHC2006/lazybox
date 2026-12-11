@@ -236,24 +236,69 @@ static unsigned long du_walk(const char *path) {
     return total;
 }
 
+static void du_print(lb_ctx_t *ctx, unsigned long n, const char *name, int human) {
+    char line[LB_PATH_MAX + 48];
+    if (human) {
+        if (n >= 1024UL * 1024UL) snprintf(line, sizeof(line), "%.1fG\t%s\n", (double)n / (1024.0 * 1024.0), name);
+        else if (n >= 1024UL) snprintf(line, sizeof(line), "%.1fM\t%s\n", (double)n / 1024.0, name);
+        else snprintf(line, sizeof(line), "%lu\t%s\n", n, name);
+    } else {
+        snprintf(line, sizeof(line), "%lu\t%s\n", n, name);
+    }
+    lb_puts_fd(ctx->fd_out, line);
+}
+
+static void du_files(lb_ctx_t *ctx, const char *path, const char *shown, int human) {
+    lb_stat_t st;
+    lb_dir_t *dir;
+    lb_dirent_t ent;
+    if (lb_lstat(path, &st) != 0) return;
+    if (!st.is_dir || st.is_lnk) {
+        du_print(ctx, (unsigned long)st.size, shown, human);
+        return;
+    }
+    dir = lb_opendir(path);
+    if (!dir) return;
+    while (lb_readdir(dir, &ent) == 1) {
+        char child[LB_PATH_MAX];
+        char shown_child[LB_PATH_MAX];
+        if (lb_path_join(path, ent.name, child, sizeof(child)) != 0) continue;
+        snprintf(shown_child, sizeof(shown_child), "%s/%s", shown, ent.name);
+        du_files(ctx, child, shown_child, human);
+    }
+    lb_closedir(dir);
+    du_print(ctx, du_walk(path), shown, human);
+}
+
 int lb_applet_du(lb_ctx_t *ctx, int argc, char **argv) {
-    int i, rc = 0;
-    if (argc < 2) {
+    int i, rc = 0, human = 0, summary = 0, all = 0;
+    int paths = 0;
+    for (i = 1; i < argc; i++) {
+        if (argv[i][0] != '-' || !argv[i][1]) {
+            paths++;
+            continue;
+        }
+        if (strchr(argv[i], 'h')) human = 1;
+        if (strchr(argv[i], 's')) summary = 1;
+        if (strchr(argv[i], 'a')) all = 1;
+    }
+    (void)summary;
+    if (paths == 0) {
         char path[LB_PATH_MAX];
-        char line[LB_PATH_MAX + 32];
         if (lb_path_resolve(ctx, ".", path, sizeof(path)) != 0) return 1;
-        snprintf(line, sizeof(line), "%lu\t.\n", du_walk(path));
-        return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
+        if (all) du_files(ctx, path, ".", human);
+        else du_print(ctx, du_walk(path), ".", human);
+        return 0;
     }
     for (i = 1; i < argc; i++) {
         char path[LB_PATH_MAX];
-        char line[LB_PATH_MAX + 32];
+        if (argv[i][0] == '-' && argv[i][1]) continue;
         if (lb_path_resolve(ctx, argv[i], path, sizeof(path)) != 0) {
             rc = 1;
             continue;
         }
-        snprintf(line, sizeof(line), "%lu\t%s\n", du_walk(path), argv[i]);
-        lb_puts_fd(ctx->fd_out, line);
+        if (all) du_files(ctx, path, argv[i], human);
+        else du_print(ctx, du_walk(path), argv[i], human);
     }
     return rc;
 }
@@ -635,6 +680,7 @@ int lb_applet_wget(lb_ctx_t *ctx, int argc, char **argv) {
     const char *base;
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-O") == 0 && i + 1 < argc) outname = argv[++i];
+        else if (strcmp(argv[i], "-q") == 0) continue;
         else url = argv[i];
     }
     if (!url) {

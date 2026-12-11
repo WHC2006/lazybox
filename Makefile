@@ -97,6 +97,7 @@ check: lazybox liblazybox.a
 	sh tests/net.sh ./lazybox
 	sh tests/shellsvc.sh ./lazybox
 	sh tests/consolehw.sh ./lazybox
+	sh tests/opts.sh ./lazybox
 
 clean:
 	rm -f lazybox lazybox.exe lazybox-android liblazybox.a liblazybox-win.a liblazybox-android.a *.o

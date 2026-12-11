@@ -180,8 +180,18 @@ int lb_applet_date(lb_ctx_t *ctx, int argc, char **argv) {
     const char *fmt = "%a %b %e %H:%M:%S UTC %Y";
     char out[512];
     int i;
+    int64_t when = (int64_t)time(NULL);
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-u") == 0 || strcmp(argv[i], "--utc") == 0) continue;
+        if (strcmp(argv[i], "-d") == 0 && i + 1 < argc) {
+            long long epoch = lb_date_parse(argv[++i]);
+            if (epoch < 0) {
+                lb_puts_fd(ctx->fd_err, "date: cannot parse time\n");
+                return 1;
+            }
+            when = (int64_t)epoch;
+            continue;
+        }
         if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) {
             long long epoch = lb_date_parse(argv[++i]);
             if (epoch < 0 || lb_set_epoch(epoch) != 0) {
@@ -197,7 +207,7 @@ int lb_applet_date(lb_ctx_t *ctx, int argc, char **argv) {
         lb_puts_fd(ctx->fd_err, "date: usage: date [-u] [-s TIME] [+FORMAT]\n");
         return 1;
     }
-    date_format(fmt, (int64_t)time(NULL), out, sizeof(out));
+    date_format(fmt, when, out, sizeof(out));
     if (lb_puts_fd(ctx->fd_out, out) != 0) return 1;
     return lb_puts_fd(ctx->fd_out, "\n") == 0 ? 0 : 1;
 }

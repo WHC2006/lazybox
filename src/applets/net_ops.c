@@ -117,11 +117,31 @@ static int print_table(lb_ctx_t *ctx, const char *cmd, const char *name, const c
 
 int lb_applet_netstat(lb_ctx_t *ctx, int argc, char **argv) {
     int rc;
-    (void)argc;
-    (void)argv;
-    rc = print_table(ctx, "netstat", "tcp", "Proto Local Remote State\n");
-    if (rc != 0) return rc;
-    return print_table(ctx, "netstat", "udp", NULL);
+    int want_tcp = 1, want_udp = 1, listen_only = 0, numeric = 0;
+    int i;
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (a[0] != '-') continue;
+        for (a++; *a; a++) {
+            if (*a == 't') {
+                want_tcp = 1;
+                want_udp = 0;
+            } else if (*a == 'u') {
+                want_udp = 1;
+                want_tcp = 0;
+            } else if (*a == 'l') listen_only = 1;
+            else if (*a == 'n') numeric = 1;
+        }
+    }
+    (void)listen_only;
+    (void)numeric;
+    rc = 0;
+    if (want_tcp) {
+        rc = print_table(ctx, "netstat", "tcp", "Proto Local Remote State\n");
+        if (rc != 0) return rc;
+    }
+    if (want_udp) return print_table(ctx, "netstat", "udp", NULL);
+    return rc;
 }
 
 int lb_applet_arp(lb_ctx_t *ctx, int argc, char **argv) {
