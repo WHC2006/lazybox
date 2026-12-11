@@ -85,6 +85,149 @@ static int read_one_line(int fd, char **out) {
     return 1;
 }
 
+static void redraw_line(int fd, const char *prompt, const char *buf, size_t len, size_t pos) {
+    lb_puts_fd(fd, "\r");
+    lb_puts_fd(fd, prompt);
+    if (len) lb_write_all(fd, buf, len);
+    lb_puts_fd(fd, "\x1b[K");
+    if (pos < len) {
+        char seq[32];
+        snprintf(seq, sizeof(seq), "\x1b[%zuD", len - pos);
+        lb_puts_fd(fd, seq);
+    }
+}
+
+static int complete_word(lb_ctx_t *ctx, char *buf, size_t *len, size_t cap) {
+    size_t start = *len;
+    const char *prefix;
+    size_t plen;
+    char match[LB_NAME_MAX];
+    int matches = 0;
+    while (start && buf[start - 1] != ' ' && buf[start - 1] != '\t') start--;
+    prefix = buf + start;
+    plen = *len - start;
+    match[0] = 0;
+    if (start == 0) {
+        int i, n = lb_applet_count();
+        for (i = 0; i < n; i++) {
+            const char *name = lb_applet_name(i);
+            if (name && strncmp(name, prefix, plen) == 0) {
+                matches++;
+                snprintf(match, sizeof(match), "%s", name);
+            }
+        }
+    }
+    {
+        lb_dir_t *d = lb_opendir(ctx->cwd);
+        lb_dirent_t ent;
+        if (d) {
+            while (lb_readdir(d, &ent) == 1) {
+                if (strncmp(ent.name, prefix, plen) == 0) {
+                    matches++;
+                    snprintf(match, sizeof(match), "%s", ent.name);
+                }
+            }
+            lb_closedir(d);
+        }
+    }
+    if (matches == 1 && match[0]) {
+        size_t mlen = strlen(match);
+        if (start + mlen + 1 < cap) {
+            memcpy(buf + start, match, mlen);
+            *len = start + mlen;
+            buf[*len] = 0;
+        }
+    }
+    return 0;
+}
+
+static int read_edited_line(lb_ctx_t *ctx, const char *prompt, char **out) {
+    char buf[1024];
+    size_t len = 0, pos = 0;
+    int hist_at = lb_history_count();
+    buf[0] = 0;
+    if (lb_term_save(ctx->fd_in) != 0 || lb_term_raw(ctx->fd_in) != 0) {
+        return read_one_line(ctx->fd_in, out);
+    }
+    lb_puts_fd(ctx->fd_err, prompt);
+    for (;;) {
+        char c;
+        int r = lb_read(ctx->fd_in, &c, 1);
+        if (r <= 0) {
+            lb_term_restore(ctx->fd_in);
+            if (len == 0) {
+                *out = NULL;
+                return 0;
+            }
+            break;
+        }
+        if (c == '\r' || c == '\n') {
+            lb_puts_fd(ctx->fd_err, "\r\n");
+            break;
+        }
+        if (c == 4) {
+            lb_term_restore(ctx->fd_in);
+            *out = NULL;
+            return 0;
+        }
+        if (c == 127 || c == 8) {
+            if (pos > 0) {
+                memmove(buf + pos - 1, buf + pos, len - pos);
+                pos--;
+                len--;
+                buf[len] = 0;
+            }
+        } else if (c == 9) {
+            complete_word(ctx, buf, &len, sizeof(buf));
+            pos = len;
+        } else if (c == 27) {
+            char a, b;
+            if (lb_read(ctx->fd_in, &a, 1) <= 0) continue;
+            if (a != '[') continue;
+            if (lb_read(ctx->fd_in, &b, 1) <= 0) continue;
+            if (b == 'C' && pos < len) pos++;
+            else if (b == 'D' && pos > 0) pos--;
+            else if (b == 'A' && hist_at > 0) {
+                const char *h;
+                hist_at--;
+                h = lb_history_get(hist_at);
+                if (h) {
+                    snprintf(buf, sizeof(buf), "%s", h);
+                    len = strlen(buf);
+                    pos = len;
+                }
+            } else if (b == 'B') {
+                if (hist_at + 1 < lb_history_count()) {
+                    const char *h;
+                    hist_at++;
+                    h = lb_history_get(hist_at);
+                    if (h) {
+                        snprintf(buf, sizeof(buf), "%s", h);
+                        len = strlen(buf);
+                        pos = len;
+                    }
+                } else {
+                    hist_at = lb_history_count();
+                    len = 0;
+                    pos = 0;
+                    buf[0] = 0;
+                }
+            }
+        } else if ((unsigned char)c >= 32 && len + 1 < sizeof(buf)) {
+            memmove(buf + pos + 1, buf + pos, len - pos);
+            buf[pos++] = c;
+            len++;
+            buf[len] = 0;
+        }
+        redraw_line(ctx->fd_err, prompt, buf, len, pos);
+    }
+    lb_term_restore(ctx->fd_in);
+    *out = malloc(len + 1);
+    if (!*out) return -1;
+    memcpy(*out, buf, len + 1);
+    return 1;
+}
+
 static int incomplete(const char *s) {
     int sq = 0, dq = 0;
     int depth_if = 0, depth_loop = 0, depth_case = 0, brace = 0, paren = 0;
@@ -210,8 +353,11 @@ int lb_sh_run_stdin(lb_ctx_t *ctx) {
         } else if (lb_ctx_env_get(ctx, "PS1", &ps) != 0) {
             ps = "$ ";
         }
-        lb_puts_fd(ctx->fd_err, ps);
-        got = read_one_line(ctx->fd_in, &line);
+        if (lb_isatty(ctx->fd_in)) got = read_edited_line(ctx, ps, &line);
+        else {
+            lb_puts_fd(ctx->fd_err, ps);
+            got = read_one_line(ctx->fd_in, &line);
+        }
         if (got <= 0) {
             free(line);
             break;

@@ -991,6 +991,7 @@ int lb_sh_exec_script(lb_ctx_t *ctx, const char *text) {
     char err[128];
     int rc = 0;
     if (!text) return 0;
+    lb_history_add(text);
     if (lb_lex(text, &toks, err, sizeof(err)) != 0) {
         lb_puts_fd(ctx->fd_err, "lazybox: ");
         lb_puts_fd(ctx->fd_err, err);

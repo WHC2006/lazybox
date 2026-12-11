@@ -243,6 +243,8 @@ int lb_tcp_accept(int fd);
 int lb_udp_exchange(const char *host, int port, const void *req, size_t reqn, void *rep, size_t repn, int timeout_ms);
 int lb_net_table(const char *name, char *buf, size_t n);
 int lb_ping6(const char *host, int count, char *out, size_t n);
+int lb_ulimit(int which, long long *value, int set);
+int lb_times(double *user, double *sys);
 
 #ifdef __cplusplus
 }

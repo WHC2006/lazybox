@@ -133,7 +133,8 @@ int main(int argc, char **argv) {
     bn = base_name(argc > 0 ? argv[0] : "lazybox");
     strip_exe(name, sizeof(name), bn);
     shell_name = name[0] == '-' ? name + 1 : name;
-    if (strcmp(shell_name, "sh") == 0 || strcmp(shell_name, "ash") == 0) {
+    if (strcmp(shell_name, "sh") == 0 || strcmp(shell_name, "ash") == 0 ||
+        strcmp(shell_name, "bash") == 0 || strcmp(shell_name, "hush") == 0) {
         return run_named_shell(argc, argv, name[0] == '-');
     }
     if (strcmp(shell_name, "init") == 0) {
@@ -172,7 +173,8 @@ int main(int argc, char **argv) {
     if (argc >= 2 && lb_applet_known(argv[1])) {
         return lb_applet_run(argv[1], argc - 1, argv + 1, 0, 1, 2);
     }
-    if (argc >= 2 && strcmp(argv[1], "sh") == 0) {
+    if (argc >= 2 && (strcmp(argv[1], "sh") == 0 || strcmp(argv[1], "ash") == 0 ||
+                      strcmp(argv[1], "bash") == 0 || strcmp(argv[1], "hush") == 0)) {
         lb_shell_t *sh;
         int code = 0;
         if (argc >= 3 && strcmp(argv[2], "-c") == 0 && argc < 4) {

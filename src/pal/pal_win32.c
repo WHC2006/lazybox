@@ -1694,6 +1694,19 @@ int lb_ping6(const char *host, int count, char *out, size_t n) {
     return -1;
 }
 
+int lb_ulimit(int which, long long *value, int set) {
+    (void)which;
+    (void)set;
+    if (value && !set) *value = 256;
+    return 0;
+}
+
+int lb_times(double *user, double *sys) {
+    if (user) *user = 0;
+    if (sys) *sys = 0;
+    return 0;
+}
+
 int lb_setuid(int uid) {
     (void)uid;
     return 0;

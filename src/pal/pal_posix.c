@@ -2955,6 +2955,37 @@ int lb_ping6(const char *host, int count, char *out, size_t n) {
     return ok ? 0 : -1;
 }
 
+#include <sys/resource.h>
+
+int lb_ulimit(int which, long long *value, int set) {
+    struct rlimit rl;
+    int res = which == 0 ? RLIMIT_FSIZE : RLIMIT_NOFILE;
+    if (getrlimit(res, &rl) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (set) {
+        rl.rlim_cur = (value && *value >= 0) ? (rlim_t)*value : rl.rlim_cur;
+        if (setrlimit(res, &rl) != 0) {
+            set_err(strerror(errno));
+            return -1;
+        }
+    }
+    if (value) *value = rl.rlim_cur == RLIM_INFINITY ? -1 : (long long)rl.rlim_cur;
+    return 0;
+}
+
+int lb_times(double *user, double *sys) {
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (user) *user = (double)ru.ru_utime.tv_sec + (double)ru.ru_utime.tv_usec / 1000000.0;
+    if (sys) *sys = (double)ru.ru_stime.tv_sec + (double)ru.ru_stime.tv_usec / 1000000.0;
+    return 0;
+}
+
 int lb_setuid(int uid) {
     if (setuid((uid_t)uid) != 0) {
         set_err(strerror(errno));

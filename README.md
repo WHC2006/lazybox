@@ -95,7 +95,10 @@ Applets:
 `netstat`, `nslookup`, `traceroute`, `traceroute6`, `ping6`, `ipaddr`, `iplink`, `iproute`,
 `iprule`, `iptunnel`, `ipneigh`, `ifup`, `ifdown`, `nameif`, `telnet`, `tftp`, `ftpget`, `ftpput`,
 `httpd`, `ntpd`, `rdate`, `arp`, `arping`, `ssl_client`, `ssl_server`, `dnsdomainname`, `whois`,
-`ipcalc`, `udhcpc6`, `udhcpd`, `netcat`.
+`ipcalc`, `udhcpc6`, `udhcpd`, `netcat`,
+`crontab`, `crond`, `inetd`, `telnetd`, `tftpd`, `ftpd`, `acpid`, `watchdog`, `inotifyd`,
+`chpst`, `envdir`, `envuidgid`, `runsv`, `runsvdir`, `setuidgid`, `softlimit`, `sv`, `svc`,
+`svlogd`, `svok`.
 
 `lazybox --install DIR` creates `sh`, `init`, and command links in `DIR`.
 A binary named `sh`, `-sh`, `ash`, or `-ash` starts the shell. A binary named `init` runs `init`.
@@ -114,7 +117,9 @@ streams written by GNU gzip; `tar -z` uses the same codec.
 
 Shell builtins:
 
-`cd`, `pwd`, `export`, `unset`, `true`, `false`, `test`, `[`, `sh`, `exit`, `break`, `continue`, `return`, `shift`, `set`, `.`, `source`, `eval`, `exec`, `read`, `readonly`, `wait`, `trap`, `umask`, `getopts`, `command`, `alias`, `unalias`, `jobs`, `fg`, `bg`, `local`, `type`, `hash`.
+`cd`, `pwd`, `export`, `unset`, `true`, `false`, `test`, `[`, `sh`, `exit`, `break`, `continue`, `return`, `shift`, `set`, `.`, `source`, `eval`, `exec`, `read`, `readonly`, `wait`, `trap`, `umask`, `getopts`, `command`, `alias`, `unalias`, `jobs`, `fg`, `bg`, `local`, `type`, `hash`,
+`:`, `[[`, `history`, `help`, `let`, `times`, `ulimit`, `chdir`.
+Shell names `ash`, `bash`, and `hush` start the same shell.
 
 The shell covers pipelines, redirections, `;`, `&&`, `||`, variables, `if`, `for`, `while`, `until`, `case`, functions, command substitution, grouping, subshells, here-documents, background jobs, field splitting, tilde expansion, arithmetic expansion, and parameter expansion.
 
