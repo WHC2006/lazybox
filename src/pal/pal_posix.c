@@ -1882,6 +1882,592 @@ int lb_term_restore(int fd) {
     return 0;
 }
 
+#include <sched.h>
+#include <sys/resource.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#include <utmp.h>
+#endif
+
+int lb_procinfo_list(lb_procinfo_t **out, int *count) {
+    lb_procinfo_t *list = NULL;
+    int n = 0, cap = 0;
+#if defined(__linux__)
+    DIR *d = opendir("/proc");
+    struct dirent *de;
+    if (!d) {
+        set_err("cannot list processes");
+        return -1;
+    }
+    while ((de = readdir(d)) != NULL) {
+        char path[64];
+        char line[512];
+        FILE *f;
+        lb_procinfo_t info;
+        char *p, *e;
+        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+        memset(&info, 0, sizeof(info));
+        info.pid = atoi(de->d_name);
+        snprintf(path, sizeof(path), "/proc/%d/stat", info.pid);
+        f = fopen(path, "r");
+        if (!f) continue;
+        if (!fgets(line, sizeof(line), f)) {
+            fclose(f);
+            continue;
+        }
+        fclose(f);
+        p = strchr(line, '(');
+        e = strrchr(line, ')');
+        if (p && e && e > p) {
+            size_t ln = (size_t)(e - p - 1);
+            unsigned long utime = 0, stime = 0, vsize = 0;
+            long rss = 0;
+            int field = 3;
+            char *tok;
+            if (ln >= sizeof(info.name)) ln = sizeof(info.name) - 1;
+            memcpy(info.name, p + 1, ln);
+            info.name[ln] = 0;
+            tok = e + 2;
+            while (*tok && field <= 24) {
+                char *next;
+                while (*tok == ' ') tok++;
+                next = tok;
+                while (*next && *next != ' ') next++;
+                if (field == 3) info.state = *tok;
+                else if (field == 4) info.ppid = atoi(tok);
+                else if (field == 14) utime = strtoul(tok, NULL, 10);
+                else if (field == 15) stime = strtoul(tok, NULL, 10);
+                else if (field == 23) vsize = strtoul(tok, NULL, 10);
+                else if (field == 24) rss = strtol(tok, NULL, 10);
+                field++;
+                tok = next;
+            }
+            info.cpu_ticks = utime + stime;
+            info.vsz_kb = vsize / 1024;
+            info.rss_kb = rss > 0 ? (unsigned long)rss * 4 : 0;
+        }
+        snprintf(path, sizeof(path), "/proc/%d/status", info.pid);
+        f = fopen(path, "r");
+        if (f) {
+            while (fgets(line, sizeof(line), f)) {
+                if (strncmp(line, "Uid:", 4) == 0) {
+                    info.uid = atoi(line + 4);
+                    break;
+                }
+            }
+            fclose(f);
+        }
+        if (n == cap) {
+            int nc = cap ? cap * 2 : 32;
+            lb_procinfo_t *nl = realloc(list, (size_t)nc * sizeof(*list));
+            if (!nl) {
+                free(list);
+                closedir(d);
+                return -1;
+            }
+            list = nl;
+            cap = nc;
+        }
+        list[n++] = info;
+    }
+    closedir(d);
+#else
+    lb_ps_t *ps = NULL;
+    int i, pn = 0;
+    if (lb_ps_list(&ps, &pn) != 0) return -1;
+    if (pn) list = calloc((size_t)pn, sizeof(*list));
+    for (i = 0; i < pn; i++) {
+        list[i].pid = ps[i].pid;
+        list[i].ppid = ps[i].ppid;
+        snprintf(list[i].name, sizeof(list[i].name), "%s", ps[i].name);
+    }
+    n = pn;
+    lb_ps_free(ps);
+#endif
+    *out = list;
+    *count = n;
+    return 0;
+}
+
+void lb_procinfo_free(lb_procinfo_t *list) { free(list); }
+
+int lb_pid_exists(int pid) {
+    if (pid <= 0) return 0;
+    return kill(pid, 0) == 0 || errno == EPERM;
+}
+
+static char *read_all_file(const char *path) {
+    FILE *f = fopen(path, "r");
+    char *buf;
+    size_t n = 0, cap = 0;
+    int c;
+    if (!f) {
+        set_err(strerror(errno));
+        return NULL;
+    }
+    buf = malloc(4096);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    cap = 4096;
+    while ((c = fgetc(f)) != EOF) {
+        if (n + 2 > cap) {
+            char *nb;
+            cap *= 2;
+            nb = realloc(buf, cap);
+            if (!nb) {
+                free(buf);
+                fclose(f);
+                return NULL;
+            }
+            buf = nb;
+        }
+        buf[n++] = (char)c;
+    }
+    fclose(f);
+    buf[n] = 0;
+    return buf;
+}
+
+int lb_proc_cwd(int pid, char **out) {
+    char path[64];
+    char buf[LB_PATH_MAX];
+    ssize_t r;
+    if (!out) return -1;
+    snprintf(path, sizeof(path), "/proc/%d/cwd", pid);
+    r = readlink(path, buf, sizeof(buf) - 1);
+    if (r < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    buf[r] = 0;
+    *out = malloc((size_t)r + 1);
+    if (!*out) return -1;
+    memcpy(*out, buf, (size_t)r + 1);
+    return 0;
+}
+
+int lb_proc_maps(int pid, char **out) {
+    char path[64];
+    if (!out) return -1;
+    snprintf(path, sizeof(path), "/proc/%d/maps", pid);
+    *out = read_all_file(path);
+    return *out ? 0 : -1;
+}
+
+static void text_add(char **buf, size_t *len, size_t *cap, const char *s) {
+    size_t n = strlen(s);
+    if (*len + n + 1 > *cap) {
+        size_t nc = *cap ? *cap * 2 : 4096;
+        char *nb;
+        while (nc < *len + n + 1) nc *= 2;
+        nb = realloc(*buf, nc);
+        if (!nb) return;
+        *buf = nb;
+        *cap = nc;
+    }
+    memcpy(*buf + *len, s, n + 1);
+    *len += n;
+}
+
+static void append_pid_fds(int pid, char **buf, size_t *len, size_t *cap) {
+    char dir[64];
+    DIR *d;
+    struct dirent *de;
+    snprintf(dir, sizeof(dir), "/proc/%d/fd", pid);
+    d = opendir(dir);
+    if (!d) return;
+    while ((de = readdir(d)) != NULL) {
+        char link[LB_PATH_MAX];
+        char target[LB_PATH_MAX];
+        char line[LB_PATH_MAX + LB_PATH_MAX];
+        ssize_t r;
+        if (de->d_name[0] == '.') continue;
+        snprintf(link, sizeof(link), "/proc/%d/fd/%s", pid, de->d_name);
+        r = readlink(link, target, sizeof(target) - 1);
+        if (r < 0) continue;
+        target[r] = 0;
+        snprintf(line, sizeof(line), "%d %s %s\n", pid, de->d_name, target);
+        text_add(buf, len, cap, line);
+    }
+    closedir(d);
+}
+
+int lb_proc_fds(int pid, char **out) {
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    if (!out) return -1;
+    if (pid >= 0) {
+        char dir[64];
+        DIR *d;
+        snprintf(dir, sizeof(dir), "/proc/%d/fd", pid);
+        d = opendir(dir);
+        if (!d) {
+            set_err(strerror(errno));
+            return -1;
+        }
+        closedir(d);
+        append_pid_fds(pid, &buf, &len, &cap);
+    } else {
+        lb_ps_t *list = NULL;
+        int n = 0, i;
+        if (lb_ps_list(&list, &n) != 0) return -1;
+        for (i = 0; i < n; i++) append_pid_fds(list[i].pid, &buf, &len, &cap);
+        lb_ps_free(list);
+    }
+    if (!buf) {
+        buf = malloc(1);
+        if (!buf) return -1;
+        buf[0] = 0;
+    }
+    *out = buf;
+    return 0;
+}
+
+static int same_file(const char *a, const char *b) {
+    struct stat sa, sb;
+    if (stat(a, &sa) != 0 || stat(b, &sb) != 0) return 0;
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
+
+static int pid_uses_path(int pid, const char *path) {
+    char cwd[64];
+    char target[LB_PATH_MAX];
+    char dir[64];
+    DIR *d;
+    struct dirent *de;
+    ssize_t r;
+    snprintf(cwd, sizeof(cwd), "/proc/%d/cwd", pid);
+    r = readlink(cwd, target, sizeof(target) - 1);
+    if (r >= 0) {
+        target[r] = 0;
+        if (same_file(target, path) || strcmp(target, path) == 0) return 1;
+    }
+    snprintf(cwd, sizeof(cwd), "/proc/%d/exe", pid);
+    r = readlink(cwd, target, sizeof(target) - 1);
+    if (r >= 0) {
+        target[r] = 0;
+        if (same_file(target, path)) return 1;
+    }
+    snprintf(dir, sizeof(dir), "/proc/%d/fd", pid);
+    d = opendir(dir);
+    if (!d) return 0;
+    while ((de = readdir(d)) != NULL) {
+        char link[LB_PATH_MAX];
+        if (de->d_name[0] == '.') continue;
+        snprintf(link, sizeof(link), "/proc/%d/fd/%s", pid, de->d_name);
+        if (same_file(link, path)) {
+            closedir(d);
+            return 1;
+        }
+        r = readlink(link, target, sizeof(target) - 1);
+        if (r >= 0) {
+            target[r] = 0;
+            if (strcmp(target, path) == 0) {
+                closedir(d);
+                return 1;
+            }
+        }
+    }
+    closedir(d);
+    return 0;
+}
+
+int lb_fuser_path(const char *path, int *pids, int cap, int *count) {
+    lb_ps_t *list = NULL;
+    int n = 0, i, found = 0;
+    struct stat st;
+    if (!path || !count) return -1;
+    if (stat(path, &st) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (lb_ps_list(&list, &n) != 0) return -1;
+    for (i = 0; i < n; i++) {
+        if (!pid_uses_path(list[i].pid, path)) continue;
+        if (pids && found < cap) pids[found] = list[i].pid;
+        found++;
+    }
+    lb_ps_free(list);
+    *count = found;
+    return 0;
+}
+
+int lb_renice(int pid, int value) {
+    if (setpriority(PRIO_PROCESS, (id_t)pid, value) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+int lb_taskset(int pid, int set, unsigned long *mask) {
+#if defined(__linux__)
+    cpu_set_t setv;
+    unsigned long value = 0;
+    int i;
+    if (!mask) return -1;
+    if (set) {
+        CPU_ZERO(&setv);
+        for (i = 0; i < (int)(sizeof(unsigned long) * 8); i++) {
+            if (*mask & (1UL << i)) CPU_SET(i, &setv);
+        }
+        if (sched_setaffinity(pid, sizeof(setv), &setv) != 0) {
+            set_err(strerror(errno));
+            return -1;
+        }
+        return 0;
+    }
+    CPU_ZERO(&setv);
+    if (sched_getaffinity(pid, sizeof(setv), &setv) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    for (i = 0; i < (int)(sizeof(unsigned long) * 8); i++) {
+        if (CPU_ISSET(i, &setv)) value |= 1UL << i;
+    }
+    *mask = value;
+    return 0;
+#else
+    (void)pid; (void)set; (void)mask;
+    set_err("not supported");
+    return -1;
+#endif
+}
+
+int lb_ionice(int pid, int *cls, int *prio) {
+#if defined(__linux__) && defined(SYS_ioprio_get)
+    int v = (int)syscall(SYS_ioprio_get, 1, pid);
+    if (v < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (cls) *cls = v >> 13;
+    if (prio) *prio = v & 0xff;
+    return 0;
+#else
+    (void)pid; (void)cls; (void)prio;
+    set_err("not supported");
+    return -1;
+#endif
+}
+
+int lb_chrt(int pid, int *policy, int *prio) {
+    struct sched_param sp;
+    int pol = sched_getscheduler(pid);
+    if (pol < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (sched_getparam(pid, &sp) != 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (policy) *policy = pol;
+    if (prio) *prio = sp.sched_priority;
+    return 0;
+}
+
+static void sysctl_path(const char *name, char *path, size_t n) {
+    size_t i, used = 0;
+    const char *prefix = "/proc/sys/";
+    snprintf(path, n, "%s", prefix);
+    used = strlen(path);
+    for (i = 0; name[i] && used + 1 < n; i++) {
+        char c = name[i] == '.' ? '/' : name[i];
+        path[used++] = c;
+    }
+    path[used] = 0;
+}
+
+int lb_sysctl_get(const char *name, char *buf, size_t n) {
+    char path[LB_PATH_MAX];
+    FILE *f;
+    size_t r;
+    if (!name || !buf || n == 0) return -1;
+    sysctl_path(name, path, sizeof(path));
+    f = fopen(path, "r");
+    if (!f) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    r = fread(buf, 1, n - 1, f);
+    fclose(f);
+    buf[r] = 0;
+    while (r && (buf[r - 1] == '\n' || buf[r - 1] == '\r')) buf[--r] = 0;
+    return 0;
+}
+
+int lb_sysctl_set(const char *name, const char *value) {
+    char path[LB_PATH_MAX];
+    FILE *f;
+    if (!name || !value) return -1;
+    sysctl_path(name, path, sizeof(path));
+    f = fopen(path, "w");
+    if (!f) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    fputs(value, f);
+    fclose(f);
+    return 0;
+}
+
+static void sysctl_walk(const char *dir, const char *prefix, char *buf, size_t n, size_t *used) {
+    DIR *d = opendir(dir);
+    struct dirent *de;
+    if (!d) return;
+    while ((de = readdir(d)) != NULL) {
+        char child[LB_PATH_MAX];
+        char key[LB_PATH_MAX];
+        struct stat st;
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        snprintf(child, sizeof(child), "%s/%s", dir, de->d_name);
+        if (prefix[0]) snprintf(key, sizeof(key), "%s.%s", prefix, de->d_name);
+        else snprintf(key, sizeof(key), "%s", de->d_name);
+        if (stat(child, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) sysctl_walk(child, key, buf, n, used);
+        else if (S_ISREG(st.st_mode) && *used + 1 < n) {
+            char val[256];
+            int wrote;
+            if (lb_sysctl_get(key, val, sizeof(val)) != 0) continue;
+            wrote = snprintf(buf + *used, n - *used, "%s = %s\n", key, val);
+            if (wrote > 0) *used += (size_t)wrote;
+            if (*used >= n) *used = n - 1;
+        }
+    }
+    closedir(d);
+}
+
+int lb_sysctl_list(char *buf, size_t n) {
+    size_t used = 0;
+    if (!buf || n == 0) return -1;
+    buf[0] = 0;
+    sysctl_walk("/proc/sys", "", buf, n, &used);
+    return 0;
+}
+
+int lb_loadavg(double *a, double *b, double *c) {
+    FILE *f = fopen("/proc/loadavg", "r");
+    double x = 0, y = 0, z = 0;
+    if (!f) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (fscanf(f, "%lf %lf %lf", &x, &y, &z) != 3) {
+        fclose(f);
+        set_err("loadavg failed");
+        return -1;
+    }
+    fclose(f);
+    if (a) *a = x;
+    if (b) *b = y;
+    if (c) *c = z;
+    return 0;
+}
+
+int lb_cpu_stat(unsigned long *user, unsigned long *nicev, unsigned long *sys, unsigned long *idle) {
+    FILE *f = fopen("/proc/stat", "r");
+    unsigned long u = 0, ni = 0, s = 0, id = 0;
+    if (!f) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    if (fscanf(f, "cpu %lu %lu %lu %lu", &u, &ni, &s, &id) != 4) {
+        fclose(f);
+        set_err("cpu stat failed");
+        return -1;
+    }
+    fclose(f);
+    if (user) *user = u;
+    if (nicev) *nicev = ni;
+    if (sys) *sys = s;
+    if (idle) *idle = id;
+    return 0;
+}
+
+int lb_diskstats(char *buf, size_t n) {
+    FILE *f;
+    size_t used = 0;
+    char line[256];
+    if (!buf || n == 0) return -1;
+    buf[0] = 0;
+    f = fopen("/proc/diskstats", "r");
+    if (!f) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    while (fgets(line, sizeof(line), f)) {
+        size_t ln = strlen(line);
+        if (used + ln + 1 >= n) break;
+        memcpy(buf + used, line, ln + 1);
+        used += ln;
+    }
+    fclose(f);
+    return 0;
+}
+
+int lb_who_list(char *buf, size_t n) {
+    size_t used = 0;
+    int any = 0;
+    if (!buf || n == 0) return -1;
+    buf[0] = 0;
+#if defined(__linux__)
+    {
+        struct utmp *u;
+        setutent();
+        while ((u = getutent()) != NULL) {
+            char line[160];
+            int wrote;
+            if (u->ut_type != USER_PROCESS) continue;
+            wrote = snprintf(line, sizeof(line), "%s %s\n", u->ut_user, u->ut_line);
+            if (wrote > 0 && used + (size_t)wrote + 1 < n) {
+                memcpy(buf + used, line, (size_t)wrote + 1);
+                used += (size_t)wrote;
+                any = 1;
+            }
+        }
+        endutent();
+    }
+#endif
+    if (!any) {
+        char user[128];
+        if (lb_identity(NULL, NULL, NULL, NULL, user, sizeof(user)) != 0)
+            snprintf(user, sizeof(user), "user");
+        snprintf(buf, n, "%s\n", user);
+    }
+    return 0;
+}
+
+int lb_last_list(char *buf, size_t n) {
+    if (!buf || n == 0) return -1;
+    buf[0] = 0;
+#if defined(__linux__)
+    {
+        FILE *f = fopen("/var/log/wtmp", "r");
+        struct utmp u;
+        size_t used = 0;
+        if (f) {
+            while (fread(&u, sizeof(u), 1, f) == 1) {
+                char line[160];
+                int wrote;
+                if (u.ut_type != USER_PROCESS && u.ut_type != DEAD_PROCESS) continue;
+                wrote = snprintf(line, sizeof(line), "%s %s\n", u.ut_user, u.ut_line);
+                if (wrote > 0 && used + (size_t)wrote + 1 < n) {
+                    memcpy(buf + used, line, (size_t)wrote + 1);
+                    used += (size_t)wrote;
+                }
+            }
+            fclose(f);
+        }
+    }
+#endif
+    return 0;
+}
+
+void lb_text_free(char *text) { free(text); }
+
 int lb_wait_any(int *pid, int *status) {
     int st = 0;
     pid_t p;

@@ -192,6 +192,38 @@ int lb_term_save(int fd);
 int lb_term_raw(int fd);
 int lb_term_restore(int fd);
 
+typedef struct {
+    int pid;
+    int ppid;
+    int uid;
+    char state;
+    char name[64];
+    unsigned long vsz_kb;
+    unsigned long rss_kb;
+    unsigned long cpu_ticks;
+} lb_procinfo_t;
+
+int lb_procinfo_list(lb_procinfo_t **out, int *count);
+void lb_procinfo_free(lb_procinfo_t *list);
+int lb_pid_exists(int pid);
+int lb_proc_cwd(int pid, char **out);
+int lb_proc_maps(int pid, char **out);
+int lb_proc_fds(int pid, char **out);
+int lb_fuser_path(const char *path, int *pids, int cap, int *count);
+int lb_renice(int pid, int value);
+int lb_taskset(int pid, int set, unsigned long *mask);
+int lb_ionice(int pid, int *cls, int *prio);
+int lb_chrt(int pid, int *policy, int *prio);
+int lb_sysctl_get(const char *name, char *buf, size_t n);
+int lb_sysctl_set(const char *name, const char *value);
+int lb_sysctl_list(char *buf, size_t n);
+int lb_loadavg(double *a, double *b, double *c);
+int lb_cpu_stat(unsigned long *user, unsigned long *nicev, unsigned long *sys, unsigned long *idle);
+int lb_diskstats(char *buf, size_t n);
+int lb_who_list(char *buf, size_t n);
+int lb_last_list(char *buf, size_t n);
+void lb_text_free(char *text);
+
 #ifdef __cplusplus
 }
 #endif

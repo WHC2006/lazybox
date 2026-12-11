@@ -1308,3 +1308,132 @@ int lb_term_restore(int fd) {
     term_have_saved = 0;
     return 0;
 }
+
+int lb_procinfo_list(lb_procinfo_t **out, int *count) {
+    lb_ps_t *ps = NULL;
+    lb_procinfo_t *list = NULL;
+    int n = 0, i;
+    if (lb_ps_list(&ps, &n) != 0) return -1;
+    if (n) {
+        list = calloc((size_t)n, sizeof(*list));
+        if (!list) {
+            lb_ps_free(ps);
+            return -1;
+        }
+    }
+    for (i = 0; i < n; i++) {
+        list[i].pid = ps[i].pid;
+        list[i].ppid = ps[i].ppid;
+        list[i].state = '?';
+        snprintf(list[i].name, sizeof(list[i].name), "%s", ps[i].name);
+    }
+    lb_ps_free(ps);
+    *out = list;
+    *count = n;
+    return 0;
+}
+
+void lb_procinfo_free(lb_procinfo_t *list) { free(list); }
+
+int lb_pid_exists(int pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!h) return 0;
+    CloseHandle(h);
+    return 1;
+}
+
+int lb_proc_cwd(int pid, char **out) {
+    char buf[LB_PATH_MAX];
+    if (pid != (int)GetCurrentProcessId()) return win_unsupported();
+    if (!GetCurrentDirectoryA(sizeof(buf), buf)) return win_unsupported();
+    *out = malloc(strlen(buf) + 1);
+    if (!*out) return -1;
+    strcpy(*out, buf);
+    return 0;
+}
+
+int lb_proc_maps(int pid, char **out) {
+    (void)pid; (void)out;
+    return win_unsupported();
+}
+
+int lb_proc_fds(int pid, char **out) {
+    (void)pid; (void)out;
+    return win_unsupported();
+}
+
+int lb_fuser_path(const char *path, int *pids, int cap, int *count) {
+    (void)path; (void)pids; (void)cap; (void)count;
+    return win_unsupported();
+}
+
+int lb_renice(int pid, int value) {
+    (void)pid; (void)value;
+    return win_unsupported();
+}
+
+int lb_taskset(int pid, int set, unsigned long *mask) {
+    (void)pid; (void)set; (void)mask;
+    return win_unsupported();
+}
+
+int lb_ionice(int pid, int *cls, int *prio) {
+    (void)pid; (void)cls; (void)prio;
+    return win_unsupported();
+}
+
+int lb_chrt(int pid, int *policy, int *prio) {
+    (void)pid; (void)policy; (void)prio;
+    return win_unsupported();
+}
+
+int lb_sysctl_get(const char *name, char *buf, size_t n) {
+    (void)name; (void)buf; (void)n;
+    return win_unsupported();
+}
+
+int lb_sysctl_set(const char *name, const char *value) {
+    (void)name; (void)value;
+    return win_unsupported();
+}
+
+int lb_sysctl_list(char *buf, size_t n) {
+    (void)buf; (void)n;
+    return win_unsupported();
+}
+
+int lb_loadavg(double *a, double *b, double *c) {
+    if (a) *a = 0;
+    if (b) *b = 0;
+    if (c) *c = 0;
+    return 0;
+}
+
+int lb_cpu_stat(unsigned long *user, unsigned long *nicev, unsigned long *sys, unsigned long *idle) {
+    if (user) *user = 0;
+    if (nicev) *nicev = 0;
+    if (sys) *sys = 0;
+    if (idle) *idle = 0;
+    return 0;
+}
+
+int lb_diskstats(char *buf, size_t n) {
+    if (buf && n) buf[0] = 0;
+    return 0;
+}
+
+int lb_who_list(char *buf, size_t n) {
+    char user[128];
+    DWORD len = sizeof(user);
+    if (!buf || n == 0) return -1;
+    if (!GetUserNameA(user, &len)) snprintf(user, sizeof(user), "user");
+    snprintf(buf, n, "%s\n", user);
+    return 0;
+}
+
+int lb_last_list(char *buf, size_t n) {
+    if (buf && n) buf[0] = 0;
+    return 0;
+}
+
+void lb_text_free(char *text) { free(text); }

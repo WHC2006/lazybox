@@ -81,7 +81,10 @@ Applets:
 `tree`, `patch`, `unzip`, `bzip2`, `bunzip2`, `bzcat`, `xz`, `unxz`, `xzcat`,
 `lzma`, `unlzma`, `lzcat`, `lzop`, `unlzop`, `lzopcat`, `uncompress`,
 `ar`, `rpm`, `rpm2cpio`, `dpkg`, `dpkg-deb`, `fallocate`, `shred`,
-`more`, `less`, `ed`, `vi`.
+`more`, `less`, `ed`, `vi`,
+`top`, `renice`, `killall5`, `fuser`, `lsof`, `watch`, `pstree`, `pwdx`,
+`iostat`, `vmstat`, `mpstat`, `pmap`, `taskset`, `ionice`, `chrt`, `sysctl`,
+`who`, `w`, `users`, `last`.
 
 `lazybox --install DIR` creates `sh`, `init`, and command links in `DIR`.
 A binary named `sh`, `-sh`, `ash`, or `-ash` starts the shell. A binary named `init` runs `init`.
