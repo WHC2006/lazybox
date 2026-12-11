@@ -825,3 +825,181 @@ int lb_thread_join(lb_thread_t *thread) {
     free(thread);
     return 0;
 }
+
+#include <tlhelp32.h>
+
+static int win_unsupported(void) {
+    set_err("not supported");
+    return -1;
+}
+
+int lb_chmod(const char *path, unsigned mode) {
+    wchar_t *w;
+    DWORD attr;
+    if (wide_path(path, &w) != 0) return -1;
+    attr = GetFileAttributesW(w);
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        free(w);
+        set_err("chmod failed");
+        return -1;
+    }
+    if (mode & 0222) attr &= ~FILE_ATTRIBUTE_READONLY;
+    else attr |= FILE_ATTRIBUTE_READONLY;
+    if (!SetFileAttributesW(w, attr)) {
+        free(w);
+        set_err("chmod failed");
+        return -1;
+    }
+    free(w);
+    return 0;
+}
+
+int lb_chown(const char *path, int uid, int gid) {
+    (void)path; (void)uid; (void)gid;
+    return win_unsupported();
+}
+int lb_lookup_user(const char *name, int *uid, int *gid) {
+    (void)name; (void)uid; (void)gid;
+    return win_unsupported();
+}
+int lb_lookup_group(const char *name, int *gid) {
+    (void)name; (void)gid;
+    return win_unsupported();
+}
+
+int lb_link(const char *target, const char *name) {
+    wchar_t *a, *b;
+    int ok;
+    if (wide_path(target, &a) != 0) return -1;
+    if (wide_path(name, &b) != 0) {
+        free(a);
+        return -1;
+    }
+    ok = CreateHardLinkW(b, a, NULL);
+    free(a);
+    free(b);
+    if (!ok) {
+        set_err("link failed");
+        return -1;
+    }
+    return 0;
+}
+
+int lb_symlink(const char *target, const char *name) {
+    wchar_t *a, *b;
+    DWORD flags = 0x2; /* SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE */
+    DWORD attr;
+    int ok;
+    if (wide_path(target, &a) != 0) return -1;
+    if (wide_path(name, &b) != 0) {
+        free(a);
+        return -1;
+    }
+    attr = GetFileAttributesW(a);
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) flags |= 1;
+    ok = CreateSymbolicLinkW(b, a, flags);
+    free(a);
+    free(b);
+    if (!ok) {
+        set_err("symlink failed");
+        return -1;
+    }
+    return 0;
+}
+
+int lb_mknod(const char *path, unsigned mode, unsigned major, unsigned minor) {
+    (void)path; (void)mode; (void)major; (void)minor;
+    return win_unsupported();
+}
+int lb_mount(const char *src, const char *dst, const char *fstype, unsigned long flags, const char *data) {
+    (void)src; (void)dst; (void)fstype; (void)flags; (void)data;
+    return win_unsupported();
+}
+int lb_umount(const char *path) { (void)path; return win_unsupported(); }
+int lb_mount_move(const char *from, const char *to) { (void)from; (void)to; return win_unsupported(); }
+int lb_mounts(char *buf, size_t n) { (void)buf; (void)n; return win_unsupported(); }
+int lb_chroot(const char *path) { (void)path; return win_unsupported(); }
+int lb_pivot_root(const char *new_root, const char *put_old) { (void)new_root; (void)put_old; return win_unsupported(); }
+int lb_chdir_path(const char *path) { (void)path; return win_unsupported(); }
+int lb_insmod(const char *path, const char *params) { (void)path; (void)params; return win_unsupported(); }
+int lb_rmmod(const char *name) { (void)name; return win_unsupported(); }
+int lb_losetup(const char *dev, const char *file, int attach) { (void)dev; (void)file; (void)attach; return win_unsupported(); }
+int lb_losetup_list(char *buf, size_t n) { (void)buf; (void)n; return win_unsupported(); }
+int lb_sync(void) { return 0; }
+int lb_reboot(int action) { (void)action; return win_unsupported(); }
+int lb_dmesg(char *buf, size_t n) { (void)buf; (void)n; return win_unsupported(); }
+
+int lb_ps_list(lb_ps_t **out, int *count) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W pe;
+    lb_ps_t *list = NULL;
+    int n = 0, cap = 0;
+    if (snap == INVALID_HANDLE_VALUE) {
+        set_err("cannot list processes");
+        return -1;
+    }
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            char *name;
+            if (n == cap) {
+                int nc = cap ? cap * 2 : 32;
+                lb_ps_t *nl = realloc(list, (size_t)nc * sizeof(lb_ps_t));
+                if (!nl) {
+                    free(list);
+                    CloseHandle(snap);
+                    return -1;
+                }
+                list = nl;
+                cap = nc;
+            }
+            name = wide_to_utf8(pe.szExeFile);
+            list[n].pid = (int)pe.th32ProcessID;
+            list[n].ppid = (int)pe.th32ParentProcessID;
+            snprintf(list[n].name, sizeof(list[n].name), "%s", name ? name : "");
+            free(name);
+            n++;
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    *out = list;
+    *count = n;
+    return 0;
+}
+
+void lb_ps_free(lb_ps_t *list) { free(list); }
+
+int lb_hostname(char *buf, size_t n, const char *set) {
+    DWORD len = (DWORD)n;
+    if (set) return win_unsupported();
+    if (!GetComputerNameA(buf, &len)) {
+        set_err("hostname failed");
+        return -1;
+    }
+    return 0;
+}
+
+int lb_meminfo(unsigned long *total_kb, unsigned long *avail_kb) {
+    (void)total_kb; (void)avail_kb;
+    return win_unsupported();
+}
+int lb_uptime(double *seconds) { (void)seconds; return win_unsupported(); }
+int lb_ifconfig_list(char *buf, size_t n) {
+    if (buf && n) snprintf(buf, n, "lo\n");
+    return 0;
+}
+int lb_ifconfig_set(const char *name, const char *addr, int up) {
+    (void)name; (void)addr; (void)up;
+    return win_unsupported();
+}
+int lb_ip_addr_add(const char *name, const char *addr) {
+    (void)name; (void)addr;
+    return win_unsupported();
+}
+int lb_ip_route(char *buf, size_t n) { (void)buf; (void)n; return win_unsupported(); }
+int lb_dhcp(const char *iface, char *out, size_t n) { (void)iface; (void)out; (void)n; return win_unsupported(); }
+int lb_ping(const char *host, int count, char *out, size_t n) {
+    (void)host; (void)count; (void)out; (void)n;
+    return win_unsupported();
+}
+int lb_wait_any(int *pid, int *status) { (void)pid; (void)status; return win_unsupported(); }

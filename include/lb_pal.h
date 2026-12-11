@@ -116,6 +116,46 @@ int lb_thread_join(lb_thread_t *thread);
 
 const char *lb_last_error(void);
 
+typedef struct {
+    int pid;
+    int ppid;
+    char name[64];
+} lb_ps_t;
+
+int lb_chmod(const char *path, unsigned mode);
+int lb_chown(const char *path, int uid, int gid);
+int lb_lookup_user(const char *name, int *uid, int *gid);
+int lb_lookup_group(const char *name, int *gid);
+int lb_link(const char *target, const char *name);
+int lb_symlink(const char *target, const char *name);
+int lb_mknod(const char *path, unsigned mode, unsigned major, unsigned minor);
+int lb_mount(const char *src, const char *dst, const char *fstype, unsigned long flags, const char *data);
+int lb_umount(const char *path);
+int lb_mount_move(const char *from, const char *to);
+int lb_mounts(char *buf, size_t n);
+int lb_chroot(const char *path);
+int lb_pivot_root(const char *new_root, const char *put_old);
+int lb_chdir_path(const char *path);
+int lb_insmod(const char *path, const char *params);
+int lb_rmmod(const char *name);
+int lb_losetup(const char *dev, const char *file, int attach);
+int lb_losetup_list(char *buf, size_t n);
+int lb_sync(void);
+int lb_reboot(int action);
+int lb_dmesg(char *buf, size_t n);
+int lb_ps_list(lb_ps_t **out, int *count);
+void lb_ps_free(lb_ps_t *list);
+int lb_hostname(char *buf, size_t n, const char *set);
+int lb_meminfo(unsigned long *total_kb, unsigned long *avail_kb);
+int lb_uptime(double *seconds);
+int lb_ifconfig_list(char *buf, size_t n);
+int lb_ifconfig_set(const char *name, const char *addr, int up);
+int lb_ip_addr_add(const char *name, const char *addr);
+int lb_ip_route(char *buf, size_t n);
+int lb_dhcp(const char *iface, char *out, size_t n);
+int lb_ping(const char *host, int count, char *out, size_t n);
+int lb_wait_any(int *pid, int *status);
+
 #ifdef __cplusplus
 }
 #endif
