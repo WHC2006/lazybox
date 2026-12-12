@@ -24,6 +24,8 @@ make shell           # core commands plus lazyshell
 make basic           # shell plus everyday file, text, and process commands
 make full            # every registered command; this is also the default
 make check-profiles  # build each preset and check its command list
+make docker          # scratch image with static lazybox as /bin/* (BusyBox-style)
+STATIC=1 make        # statically link the host binary (used inside the Docker build)
 ```
 
 `PROFILE` selects the preset for `make`, `make windows`, and `make android`. The default is `full`. `LB_WITH_SHELL` can override whether the shell is included. `core` keeps `echo`, `printf`, `true`, `false`, `pwd`, `cat`, `ls`, `mkdir`, `rm`, `cp`, `mv`, `touch`, `test`, `basename`, `dirname`, `env`, `printenv`, `yes`, `sleep`, `head`, `tail`, and `wc`. `shell` adds the shell to that set. `basic` adds everyday commands such as `grep`, `sed`, `find`, `sort`, `tar`, and `gzip`. `full` keeps every registered name. A command left out of the current preset returns 127.
@@ -33,6 +35,18 @@ make check-profiles  # build each preset and check its command list
 LB_RUN=wine sh tests/slice.sh ./lazybox.exe
 LB_RUN=wine sh tests/shell.sh ./lazybox.exe
 ```
+
+### Docker userspace
+
+`make docker` (or `docker build -t lazybox:local .`) builds a multi-stage image: Alpine compiles a static `PROFILE=full` binary, then a `scratch` rootfs gets `/bin/lazybox` plus applet symlinks. Override the preset with `--build-arg PROFILE=basic` or `make docker PROFILE=basic`. `make check-docker` rebuilds and smokes the image.
+
+```sh
+docker build -t lazybox:local .
+docker run --rm -it lazybox:local
+docker run --rm lazybox:local sh -c 'ls /bin | wc -l'
+```
+
+The image runs **BusyBox-style PID1**: `ENTRYPOINT ["/bin/init"]` and `CMD ["/bin/sh"]`. When CMD (or `docker run … command`) is present, `init` supervises that process, reaps zombies, forwards `SIGTERM`/`SIGINT`, and exits with the command status. Inside the container, `reboot`/`halt`/`poweroff` signal PID1 (`SIGTERM` / `SIGUSR1` / `SIGUSR2`) so the container stops without needing `reboot(2)`. `switch_root` follows BusyBox initramfs semantics (must be PID1, current `/` ramfs/tmpfs, `NEW_ROOT` a mountpoint): wipe the old rootfs, `mount --move`, then exec the new init. With no arguments, `init` loads `/etc/inittab` or a built-in default table (`sysinit`, `askfirst`, `ctrlaltdel`, `shutdown`, `restart`). The rootfs includes `/sbin/init`, `/bin/busybox`, `HOME=/root`, and sticky `/tmp`. Docker mounts `/proc`, `/sys`, and `/dev` at runtime.
 
 `make check` builds the host binary and library, then runs `tests/slice.sh`, `tests/stage1.sh`, `tests/p1.sh`, `tests/p2.sh`, `tests/stage2.sh`, `tests/embed.sh`, `tests/shell.sh`, `tests/sys.sh`, `tests/sysshell.sh`, `tests/admin.sh`, `tests/small.sh`, `tests/pack.sh`, `tests/edit.sh`, `tests/proc.sh`, `tests/bootacct.sh`, `tests/disk.sh`, `tests/net.sh`, `tests/shellsvc.sh`, `tests/consolehw.sh`, `tests/opts.sh`, and `tests/align.sh`.
 

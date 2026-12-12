@@ -8,7 +8,14 @@
 
 static void fmt_mode(const lb_stat_t *st, char out[11]) {
     unsigned m = st->mode;
-    out[0] = st->is_lnk ? 'l' : (st->is_dir ? 'd' : '-');
+    unsigned type = m & 0170000;
+    if (st->is_lnk || type == 0120000) out[0] = 'l';
+    else if (st->is_dir || type == 0040000) out[0] = 'd';
+    else if (type == 0020000) out[0] = 'c';
+    else if (type == 0060000) out[0] = 'b';
+    else if (type == 0010000) out[0] = 'p';
+    else if (type == 0140000) out[0] = 's';
+    else out[0] = '-';
     out[1] = (m & 0400) ? 'r' : '-';
     out[2] = (m & 0200) ? 'w' : '-';
     out[3] = (m & 0100) ? 'x' : '-';
@@ -18,6 +25,9 @@ static void fmt_mode(const lb_stat_t *st, char out[11]) {
     out[7] = (m & 0004) ? 'r' : '-';
     out[8] = (m & 0002) ? 'w' : '-';
     out[9] = (m & 0001) ? 'x' : '-';
+    if (m & 04000) out[3] = (m & 0100) ? 's' : 'S';
+    if (m & 02000) out[6] = (m & 0010) ? 's' : 'S';
+    if (m & 01000) out[9] = (m & 0001) ? 't' : 'T';
     out[10] = 0;
 }
 

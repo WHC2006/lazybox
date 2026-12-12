@@ -1,0 +1,13 @@
+.git
+.docker-smoke
+lazybox
+lazybox.exe
+lazybox-android
+*.a
+*.o
+build
+build-win
+build-android
+.profile-stamp
+.profile-stamp.new
+*.exe

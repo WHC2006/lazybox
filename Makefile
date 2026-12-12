@@ -26,6 +26,11 @@ endif
 PROFILE_DEF += -DLB_WITH_SHELL=$(WITH_SHELL)
 SECTION_FLAGS = -ffunction-sections -fdata-sections
 SECTION_LD = -Wl,--gc-sections
+STATIC ?= 0
+HOST_LIBS = -lpthread -lm
+ifeq ($(STATIC),1)
+HOST_LIBS = -static -Wl,--whole-archive -lpthread -Wl,--no-whole-archive -lm
+endif
 
 UNAME_S := $(shell uname -s 2>/dev/null)
 POSIX_DEFS = -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
@@ -58,20 +63,20 @@ TRE = vendor/tre-regex/regcomp.c vendor/tre-regex/regexec.c \
 HOST_SRC = $(CORE) src/pal/pal_posix.c $(TRE)
 WIN_SRC = $(CORE) src/pal/pal_win32.c $(TRE)
 
-.PHONY: all windows android clean check check-windows core shell basic full check-profiles
+.PHONY: all windows android clean check check-windows check-docker docker core shell basic full check-profiles
 
 ANDROID_AR ?= $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
 
 all: lazybox liblazybox.a
 
 .profile-stamp: FORCE
-	@echo '$(PROFILE) $(WITH_SHELL)' > $@.new
+	@echo '$(PROFILE) $(WITH_SHELL) $(STATIC)' > $@.new
 	@if ! cmp -s $@.new $@; then mv $@.new $@; else rm -f $@.new; fi
 
 FORCE:
 
 lazybox: $(HOST_SRC) src/main.c .profile-stamp
-	$(CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c $(SECTION_LD) -lpthread -lm
+	$(CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c $(SECTION_LD) $(HOST_LIBS)
 	@:
 	@# vendor warnings are expected from TRE; keep the link line simple
 
@@ -153,6 +158,14 @@ check-profiles:
 	sh tests/profile.sh basic ./lazybox
 	$(MAKE) PROFILE=full lazybox
 	sh tests/profile.sh full ./lazybox
+
+DOCKER_IMAGE ?= lazybox:local
+LB_SRC_ID ?= $(shell cksum src/applets/boot_ops.c Dockerfile docker/rootfs/etc/init.d/rcS 2>/dev/null | cksum | awk '{print $$1}')
+docker:
+	docker build --build-arg PROFILE=$(PROFILE) --build-arg LB_SRC_ID=$(LB_SRC_ID) -t $(DOCKER_IMAGE) .
+
+check-docker: docker
+	DOCKER_IMAGE=$(DOCKER_IMAGE) sh tests/docker.sh
 
 clean:
 	rm -f lazybox lazybox.exe lazybox-android liblazybox.a liblazybox-win.a liblazybox-android.a *.o .profile-stamp .profile-stamp.new

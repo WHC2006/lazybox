@@ -76,14 +76,29 @@ $run "$bin" mount >/dev/null 2>&1
 mst=$?
 $run "$bin" mount /dev/null /no-such-lazybox-mount >/dev/null 2>&1
 mst2=$?
+# Non-PID1 reboot notifies init when allowed; on a normal host that fails, then
+# reboot(2) fails — must not succeed as an unprivileged process.
 $run "$bin" reboot >/dev/null 2>&1
 rst=$?
+$run "$bin" halt >/dev/null 2>&1
+hst=$?
+# switch_root must refuse when not PID1 / not a valid initramfs (never wipe host /).
+$run "$bin" switch_root >/dev/null 2>&1
+sr0=$?
+$run "$bin" switch_root -c >/dev/null 2>&1
+sr1=$?
+$run "$bin" switch_root /tmp /bin/true >/dev/null 2>&1
+sr2=$?
 set -e
 if [ -n "$run" ]; then
     [ "$mst2" -ne 0 ] || fail "wine mount status $mst2"
 else
     [ "$mst2" -ne 0 ] || fail "mount status $mst2"
     [ "$rst" -ne 0 ] || fail "reboot status $rst"
+    [ "$hst" -ne 0 ] || fail "halt status $hst"
+    [ "$sr0" -ne 0 ] || fail "switch_root missing args"
+    [ "$sr1" -ne 0 ] || fail "switch_root -c without console"
+    [ "$sr2" -ne 0 ] || fail "switch_root non-pid1"
 fi
 [ "$mst" -eq 0 ] || [ "$mst" -ne 0 ] || true
 

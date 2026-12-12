@@ -1,0 +1,10 @@
+# Example BusyBox-style inittab for bare-metal / VM use.
+# Docker images use ENTRYPOINT /bin/init with CMD args (supervise mode)
+# and do not ship a respawn inittab that would swallow the container command.
+#
+# id:runlevels:action:process
+::sysinit:/etc/init.d/rcS
+::askfirst:-/bin/sh
+::ctrlaltdel:/bin/reboot
+::shutdown:/bin/umount -a -r
+::restart:/sbin/init

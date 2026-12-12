@@ -1,0 +1,6 @@
+#!/bin/sh
+# Minimal sysinit for non-Docker embeds. Docker already mounts /proc /sys /dev.
+[ -d /proc ] && mount -t proc proc /proc 2>/dev/null
+[ -d /sys ] && mount -t sysfs sysfs /sys 2>/dev/null
+[ -d /dev ] && mount -t devtmpfs devtmpfs /dev 2>/dev/null
+exit 0
