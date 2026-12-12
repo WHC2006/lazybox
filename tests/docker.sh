@@ -29,6 +29,16 @@ out=$(docker run --rm "$image" sh -c "echo ok; ls /bin/sh; ls /bin/busybox; ls '
 echo "$out" | grep -q '^ok$' || fail "echo [$out]"
 echo "$out" | grep -q '/bin/sh' || fail "sh link [$out]"
 echo "$out" | grep -q '/bin/busybox' || fail "busybox link [$out]"
+
+# bash/ash/hush aliases for installer scripts that invoke bash.
+for shn in bash ash hush; do
+    docker run --rm --entrypoint /bin/sh "$image" -c "test -e /bin/$shn && command -v $shn" >/dev/null 2>&1 \
+        || fail "$shn link"
+done
+
+# set -euo pipefail must not treat pipefail as $1 (hermit root cause).
+setout=$(docker run --rm --entrypoint /bin/sh "$image" -c 'set -euo pipefail; echo $#:$1' | tr -d '\r')
+[ "$setout" = "0:" ] || fail "set -euo pipefail [$setout]"
 echo "$out" | grep -q '/bin/\[' || fail "bin [ link [$out]"
 echo "$out" | grep -q '/sbin/init' || fail "sbin init [$out]"
 echo "$out" | grep -q '/sbin/switch_root' || fail "sbin switch_root [$out]"

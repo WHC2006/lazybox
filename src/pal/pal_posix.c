@@ -3744,8 +3744,37 @@ int lb_sock_write(int fd, const void *buf, size_t n) {
     return 0;
 }
 
-int lb_http_get_opt(const char *url, char **body, size_t *len, const char *extra, int timeout_ms,
-                    long long offset) {
+static void lb_http_meta_from_raw(const char *data, int *status_out, char *location, size_t location_n) {
+    const char *line, *end;
+    if (status_out) *status_out = 0;
+    if (location && location_n) location[0] = 0;
+    if (!data) return;
+    if (strncmp(data, "HTTP/", 5) == 0) {
+        const char *sp = strchr(data, ' ');
+        if (sp && status_out) *status_out = atoi(sp + 1);
+    }
+    if (!location || !location_n) return;
+    line = data;
+    while (line && *line && !(line[0] == '\r' && line[1] == '\n')) {
+        end = strstr(line, "\r\n");
+        if (!end) break;
+        if ((end - line >= 10) && (strncmp(line, "Location:", 9) == 0 || strncmp(line, "location:", 9) == 0)) {
+            const char *v = line + 9;
+            size_t n;
+            while (*v == ' ' || *v == '\t') v++;
+            n = (size_t)(end - v);
+            if (n >= location_n) n = location_n - 1;
+            memcpy(location, v, n);
+            location[n] = 0;
+            break;
+        }
+        line = end + 2;
+        if (line[0] == '\r' && line[1] == '\n') break;
+    }
+}
+
+int lb_http_get_ex(const char *url, char **body, size_t *len, const char *extra, int timeout_ms,
+                   long long offset, int *status_out, char *location, size_t location_n) {
     char host[256], path[1024];
     int port = 80;
     const char *p;
@@ -3757,6 +3786,8 @@ int lb_http_get_opt(const char *url, char **body, size_t *len, const char *extra
     char tmp[4096];
     char portbuf[16];
     struct timeval tv;
+    if (status_out) *status_out = 0;
+    if (location && location_n) location[0] = 0;
     if (!url || !body || !len) return -1;
     *body = NULL;
     *len = 0;
@@ -3836,6 +3867,7 @@ int lb_http_get_opt(const char *url, char **body, size_t *len, const char *extra
         return -1;
     }
     data[used] = 0;
+    lb_http_meta_from_raw(data, status_out, location, location_n);
     {
         char *sep = strstr(data, "\r\n\r\n");
         size_t off = sep ? (size_t)(sep - data) + 4 : 0;
@@ -3852,6 +3884,11 @@ int lb_http_get_opt(const char *url, char **body, size_t *len, const char *extra
         *len = bl;
     }
     return 0;
+}
+
+int lb_http_get_opt(const char *url, char **body, size_t *len, const char *extra, int timeout_ms,
+                    long long offset) {
+    return lb_http_get_ex(url, body, len, extra, timeout_ms, offset, NULL, NULL, 0);
 }
 
 int lb_nc_relay(const char *host, int port, int listen_mode, int udp, int local_port, int timeout_ms,

@@ -105,9 +105,15 @@ static int install_links(const char *dir) {
         return 1;
     }
     n = lb_applet_count();
-    for (i = -2; i < n; i++) {
-        const char *name = i == -2 ? "sh" : (i == -1 ? "init" : lb_applet_name(i));
+    for (i = -5; i < n; i++) {
+        const char *name;
         int pass;
+        if (i == -5) name = "sh";
+        else if (i == -4) name = "bash";
+        else if (i == -3) name = "ash";
+        else if (i == -2) name = "hush";
+        else if (i == -1) name = "init";
+        else name = lb_applet_name(i);
         if (!name) continue;
         for (pass = 0; pass < 2; pass++) {
             if (pass == 0) snprintf(dest, sizeof(dest), "%s/%s", dir, name);

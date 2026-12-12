@@ -71,6 +71,7 @@ lazybox --help
 - `sh -c` runs a string. The optional name becomes `$0`, and the following arguments become positional parameters.
 - `sh -s` reads standard input and sets positional parameters from the remaining arguments.
 - `sh file` runs a script and sets positional parameters from the remaining arguments.
+- The shell is ash-oriented with a common bash subset (`set -o pipefail`, `[[ =~ ]]`, `(( ))`, `function name`, `/bin/bash` multicall link). It is not a full bash.
 - A first argument that names an existing file, and is not a directory, runs that file as a script.
 - `--list` prints the registered applet names, one per line.
 - `--help` and `-h` print the invocation summary and the applet names.
@@ -96,7 +97,7 @@ Applets:
 `ifconfig`, `ip` (`addr`, `link`, `route`, `neigh`, `rule`, `a`, `l`, `r`, `n`), `udhcpc`, `ping`,
 `dd`, `df` (`-h`), `stat` (`-c`), `readlink` (`-f`), `realpath`, `mktemp`, `id` (`-u`, `-g`, `-n`), `whoami`, `tty`,
 `stty`, `setsid`, `cttyhack`, `groups`, `nohup`, `nice`, `timeout`, `pgrep`, `pkill`,
-`lsmod`, `du` (`-h`, `-s`, `-a`), `blkid`, `cpio` (`-i`, `-t`, `-o`), `hwclock`, `logger`, `route`, `wget` (`-O`, `-q`), `nc`,
+`lsmod`, `du` (`-h`, `-s`, `-a`), `blkid`, `cpio` (`-i`, `-t`, `-o`), `hwclock`, `logger`, `route`, `wget` (`-O`, `-q`), `curl` (`-o`, `-O`, `-s`, `-H`), `nc`,
 `pwd`, `printenv`, `test`, `install` (`-d`, `-m`, `-D`), `mkfifo`, `unlink`, `link`, `truncate`, `fsync`,
 `tac`, `nl` (`-b a`), `paste` (`-d`), `fold` (`-w`), `expand`, `unexpand`, `rev`, `comm`, `split` (`-l`, `-b`), `cmp`, `strings` (`-n`),
 `od` (`-c`, `-x`), `hexdump`, `hd`, `cksum`, `sum`, `sha1sum`, `sha512sum`,

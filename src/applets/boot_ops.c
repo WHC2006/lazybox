@@ -997,7 +997,9 @@ static int init_supervise_cmd(lb_ctx_t *ctx, const char *self, int argc, char **
     int main_pid;
     (void)self;
     (void)argc;
-    if (spawn_argv(argv + 1, 1, &proc) != 0) {
+    /* Keep CMD in init's process group so docker -it TTY input reaches the shell.
+     * A new group (setpgid) leaves the child backgrounded on the controlling tty. */
+    if (spawn_argv(argv + 1, 0, &proc) != 0) {
         lb_puts_fd(ctx->fd_err, "init: failed to start command\n");
         return 127;
     }
@@ -1868,12 +1870,27 @@ int lb_applet_ln(lb_ctx_t *ctx, int argc, char **argv) {
     const char *src, *dst;
     lb_stat_t ds;
     for (; i < argc; i++) {
-        if (strcmp(argv[i], "-s") == 0) symbolic = 1;
-        else if (strcmp(argv[i], "-f") == 0) force = 1;
-        else if (strcmp(argv[i], "-v") == 0) verbose = 1;
-        else if (strcmp(argv[i], "-n") == 0) no_deref = 1;
-        else if (strcmp(argv[i], "-T") == 0) no_target_dir = 1;
-        else break;
+        const char *a = argv[i];
+        if (a[0] != '-' || !a[1] || strcmp(a, "--") == 0) break;
+        if (strcmp(a, "-s") == 0) symbolic = 1;
+        else if (strcmp(a, "-f") == 0) force = 1;
+        else if (strcmp(a, "-v") == 0) verbose = 1;
+        else if (strcmp(a, "-n") == 0) no_deref = 1;
+        else if (strcmp(a, "-T") == 0) no_target_dir = 1;
+        else if (a[1] != '-') {
+            const char *p;
+            for (p = a + 1; *p; p++) {
+                if (*p == 's') symbolic = 1;
+                else if (*p == 'f') force = 1;
+                else if (*p == 'v') verbose = 1;
+                else if (*p == 'n') no_deref = 1;
+                else if (*p == 'T') no_target_dir = 1;
+                else {
+                    lb_puts_fd(ctx->fd_err, "ln: invalid option\n");
+                    return 1;
+                }
+            }
+        } else break;
     }
     if (i + 1 >= argc) {
         lb_puts_fd(ctx->fd_err, "ln: missing operand\n");

@@ -476,6 +476,61 @@ static lb_stmt_t *parse_stmt(parse_t *ps, int cmdstart) {
         ps->i++;
         return st;
     }
+    if (cur(ps)->kind == TOK_LPAREN && ps->i + 1 < ps->toks->n &&
+        ps->toks->toks[ps->i + 1].kind == TOK_LPAREN) {
+        /* bash arithmetic command: (( expr )) */
+        size_t cap = 64, len = 0;
+        char *expr = malloc(cap);
+        if (!expr) {
+            fail(ps, "out of memory");
+            return st;
+        }
+        expr[0] = 0;
+        ps->i += 2;
+        while (!(cur(ps)->kind == TOK_RPAREN && ps->i + 1 < ps->toks->n &&
+                 ps->toks->toks[ps->i + 1].kind == TOK_RPAREN) &&
+               cur(ps)->kind != TOK_END) {
+            const char *piece = NULL;
+            size_t n;
+            if (cur(ps)->kind == TOK_WORD) piece = cur(ps)->text;
+            else if (cur(ps)->kind == TOK_SEMI) piece = ";";
+            else if (cur(ps)->kind == TOK_AMP) piece = "&";
+            else if (cur(ps)->kind == TOK_PIPE) piece = "|";
+            else if (cur(ps)->kind == TOK_AND) piece = "&&";
+            else if (cur(ps)->kind == TOK_OR) piece = "||";
+            else if (cur(ps)->kind == TOK_LPAREN) piece = "(";
+            else if (cur(ps)->kind == TOK_RPAREN) piece = ")";
+            else if (cur(ps)->kind == TOK_NL) piece = " ";
+            else piece = " ";
+            if (!piece) piece = " ";
+            n = strlen(piece);
+            if (len + n + 2 > cap) {
+                char *nx;
+                cap = (len + n + 2) * 2;
+                nx = realloc(expr, cap);
+                if (!nx) {
+                    free(expr);
+                    fail(ps, "out of memory");
+                    return st;
+                }
+                expr = nx;
+            }
+            if (len) expr[len++] = ' ';
+            memcpy(expr + len, piece, n);
+            len += n;
+            expr[len] = 0;
+            ps->i++;
+        }
+        if (cur(ps)->kind != TOK_RPAREN) {
+            free(expr);
+            fail(ps, "syntax error near ((");
+            return st;
+        }
+        ps->i += 2;
+        st->kind = ST_ARITH;
+        st->name = expr;
+        return st;
+    }
     if (cur(ps)->kind == TOK_LPAREN) {
         static const char *none[] = {NULL};
         st->kind = ST_SUBSH;
@@ -678,6 +733,32 @@ static lb_stmt_t *parse_stmt(parse_t *ps, int cmdstart) {
         st->body = parse_list(ps, done_stop, 1);
         if (!word_is(cur(ps), "done")) {
             fail(ps, "syntax error near while");
+            return st;
+        }
+        ps->i++;
+        return st;
+    }
+    if (word_is(cur(ps), "function") && ps->i + 1 < ps->toks->n &&
+        ps->toks->toks[ps->i + 1].kind == TOK_WORD) {
+        /* bash: function name { ... }  or  function name() { ... } */
+        static const char *none[] = {NULL};
+        st->kind = ST_FUNC;
+        ps->i++;
+        st->name = dup_bytes(cur(ps)->text);
+        ps->i++;
+        if (cur(ps)->kind == TOK_LPAREN && ps->i + 1 < ps->toks->n &&
+            ps->toks->toks[ps->i + 1].kind == TOK_RPAREN) {
+            ps->i += 2;
+        }
+        skip_nl(ps);
+        if (!word_is(cur(ps), "{")) {
+            fail(ps, "syntax error near function");
+            return st;
+        }
+        ps->i++;
+        st->body = parse_list(ps, none, 0);
+        if (!word_is(cur(ps), "}")) {
+            fail(ps, "syntax error near function");
             return st;
         }
         ps->i++;

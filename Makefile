@@ -142,6 +142,7 @@ check:
 	sh tests/consolehw.sh ./lazybox
 	sh tests/opts.sh ./lazybox
 	sh tests/align.sh ./lazybox
+	sh tests/corpus.sh ./lazybox
 
 check-windows: windows
 	LB_RUN=wine sh tests/path.sh ./lazybox.exe
@@ -174,6 +175,7 @@ docker-multi:
 
 check-docker: docker
 	DOCKER_IMAGE=$(DOCKER_IMAGE) sh tests/docker.sh
+	DOCKER_IMAGE=$(DOCKER_IMAGE) sh tests/bootstrap.sh
 
 clean:
 	rm -f lazybox lazybox.exe lazybox-android liblazybox.a liblazybox-win.a liblazybox-android.a *.o .profile-stamp .profile-stamp.new

@@ -930,6 +930,12 @@ static int exec_stmt_now(lb_ctx_t *ctx, lb_stmt_t *st) {
     int i, rc = 0;
     if (!st) return 0;
     if (st->kind == ST_PIPE) return lb_exec_pipeline(ctx, &st->pipe);
+    if (st->kind == ST_ARITH) {
+        long v = 0;
+        if (!st->name || lb_arith_eval(ctx, st->name, &v) != 0) return 1;
+        /* bash: ((expr)) status is 0 if value != 0, else 1 */
+        return v != 0 ? 0 : 1;
+    }
     if (st->kind == ST_GROUP) return lb_exec_list(ctx, st->body);
     if (st->kind == ST_SUBSH) {
         lb_var_t *saved_vars = ctx->vars;

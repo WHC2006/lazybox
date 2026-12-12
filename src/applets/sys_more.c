@@ -323,8 +323,41 @@ int lb_applet_mktemp(lb_ctx_t *ctx, int argc, char **argv) {
     char templ[LB_PATH_MAX];
     char path[LB_PATH_MAX];
     char shown[LB_PATH_MAX];
-    const char *src = argc > 1 ? argv[1] : "tmp.XXXXXX";
-    int attempt;
+    char built[LB_PATH_MAX];
+    const char *src = NULL;
+    const char *tmpdir = NULL;
+    const char *prefix = "tmp.";
+    int directory = 0;
+    int i, attempt;
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-d") == 0 || strcmp(argv[i], "--directory") == 0) {
+            directory = 1;
+        } else if (strcmp(argv[i], "-t") == 0) {
+            /* force template under TMPDIR (GNU/BusyBox) */
+        } else if (strcmp(argv[i], "--tmpdir") == 0) {
+            if (i + 1 < argc && argv[i + 1][0] != '-') tmpdir = argv[++i];
+        } else if (strcmp(argv[i], "-p") == 0 && i + 1 < argc) {
+            tmpdir = argv[++i];
+        } else if (strncmp(argv[i], "--tmpdir=", 9) == 0) {
+            tmpdir = argv[i] + 9;
+        } else if (argv[i][0] == '-') {
+            lb_puts_fd(ctx->fd_err, "mktemp: invalid option\n");
+            return 1;
+        } else {
+            src = argv[i];
+        }
+    }
+    if (!tmpdir) {
+        if (lb_ctx_env_get(ctx, "TMPDIR", &tmpdir) != 0 || !tmpdir || !tmpdir[0]) tmpdir = "/tmp";
+    }
+    if (!src) {
+        snprintf(built, sizeof(built), "%s/%sXXXXXX", tmpdir, prefix);
+        src = built;
+    } else if (!strchr(src, '/') && !strchr(src, '\\')) {
+        /* relative template → under TMPDIR */
+        snprintf(built, sizeof(built), "%s/%s", tmpdir, src);
+        src = built;
+    }
     snprintf(shown, sizeof(shown), "%s", src);
     if (lb_path_resolve(ctx, src, templ, sizeof(templ)) != 0) return 1;
     for (attempt = 0; attempt < 64; attempt++) {
@@ -349,14 +382,18 @@ int lb_applet_mktemp(lb_ctx_t *ctx, int argc, char **argv) {
             }
         }
         if (lb_stat(path, &st) == 0) continue;
-        fd = lb_open(path, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0600);
-        if (fd < 0) continue;
-        lb_close(fd);
+        if (directory) {
+            if (lb_mkdir(path) != 0) continue;
+        } else {
+            fd = lb_open(path, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0600);
+            if (fd < 0) continue;
+            lb_close(fd);
+        }
         lb_puts_fd(ctx->fd_out, shown);
         lb_puts_fd(ctx->fd_out, "\n");
         return 0;
     }
-    lb_puts_fd(ctx->fd_err, "mktemp: cannot create file\n");
+    lb_puts_fd(ctx->fd_err, directory ? "mktemp: cannot create directory\n" : "mktemp: cannot create file\n");
     return 1;
 }
 

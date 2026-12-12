@@ -2184,10 +2184,19 @@ int lb_sock_write(int fd, const void *buf, size_t n) {
     return 0;
 }
 
+int lb_http_get_ex(const char *url, char **body, size_t *len, const char *extra, int timeout_ms,
+                   long long offset, int *status_out, char *location, size_t location_n) {
+    (void)extra;
+    (void)timeout_ms;
+    (void)offset;
+    if (status_out) *status_out = 0;
+    if (location && location_n) location[0] = 0;
+    return lb_http_get(url, body, len);
+}
+
 int lb_http_get_opt(const char *url, char **body, size_t *len, const char *extra, int timeout_ms,
                     long long offset) {
-    (void)extra; (void)timeout_ms; (void)offset;
-    return lb_http_get(url, body, len);
+    return lb_http_get_ex(url, body, len, extra, timeout_ms, offset, NULL, NULL, 0);
 }
 
 int lb_nc_relay(const char *host, int port, int listen_mode, int udp, int local_port, int timeout_ms,

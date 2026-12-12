@@ -1179,13 +1179,14 @@ static int sed_replace(const char *line, sed_state_t *st, char **out) {
     if (!result) return -1;
     result[0] = 0;
     while (*p) {
-        regmatch_t m;
+        regmatch_t m[10];
         size_t i;
         int do_rep;
-        if (regexec(&st->re, p, 1, &m, p == line ? 0 : REG_NOTBOL) != 0) break;
-        if (m.rm_so < 0) break;
+        memset(m, 0xff, sizeof(m)); /* rm_so=-1 when unused */
+        if (regexec(&st->re, p, 10, m, p == line ? 0 : REG_NOTBOL) != 0) break;
+        if (m[0].rm_so < 0) break;
         {
-            size_t add = (size_t)m.rm_so;
+            size_t add = (size_t)m[0].rm_so;
             char *nr = realloc(result, len + add + strlen(st->repl) + strlen(line) + 8);
             if (!nr) {
                 free(result);
@@ -1198,53 +1199,91 @@ static int sed_replace(const char *line, sed_state_t *st, char **out) {
         seen++;
         do_rep = st->global ? (st->nth <= 1 || seen >= st->nth) : (seen == want);
         if (!do_rep) {
-            size_t ml = (size_t)(m.rm_eo - m.rm_so);
+            size_t ml = (size_t)(m[0].rm_eo - m[0].rm_so);
             char *nr = realloc(result, len + ml + 1);
             if (!nr) {
                 free(result);
                 return -1;
             }
             result = nr;
-            memcpy(result + len, p + m.rm_so, ml);
+            memcpy(result + len, p + m[0].rm_so, ml);
             len += ml;
-            if (m.rm_eo == m.rm_so) {
-                if (p[m.rm_eo] == 0) {
-                    p += m.rm_eo;
+            if (m[0].rm_eo == m[0].rm_so) {
+                if (p[m[0].rm_eo] == 0) {
+                    p += m[0].rm_eo;
                     break;
                 }
-                result[len++] = p[m.rm_eo];
-                p += m.rm_eo + 1;
+                result[len++] = p[m[0].rm_eo];
+                p += m[0].rm_eo + 1;
             } else {
-                p += m.rm_eo;
+                p += m[0].rm_eo;
             }
             continue;
         }
         st->changed = 1;
         for (i = 0; st->repl[i]; i++) {
-            if (st->repl[i] == '&') {
-                size_t ml = (size_t)(m.rm_eo - m.rm_so);
+            if (st->repl[i] == '\\' && st->repl[i + 1]) {
+                char c = st->repl[++i];
+                if (c >= '1' && c <= '9') {
+                    int g = c - '0';
+                    if (m[g].rm_so >= 0 && m[g].rm_eo >= m[g].rm_so) {
+                        size_t ml = (size_t)(m[g].rm_eo - m[g].rm_so);
+                        char *nr = realloc(result, len + ml + strlen(st->repl) + 8);
+                        if (!nr) {
+                            free(result);
+                            return -1;
+                        }
+                        result = nr;
+                        memcpy(result + len, p + m[g].rm_so, ml);
+                        len += ml;
+                    }
+                } else if (c == '&' || c == '\\') {
+                    char *nr = realloc(result, len + 2);
+                    if (!nr) {
+                        free(result);
+                        return -1;
+                    }
+                    result = nr;
+                    result[len++] = c;
+                } else {
+                    char *nr = realloc(result, len + 2);
+                    if (!nr) {
+                        free(result);
+                        return -1;
+                    }
+                    result = nr;
+                    result[len++] = c;
+                }
+            } else if (st->repl[i] == '&') {
+                size_t ml = (size_t)(m[0].rm_eo - m[0].rm_so);
                 char *nr = realloc(result, len + ml + strlen(st->repl) + 8);
                 if (!nr) {
                     free(result);
                     return -1;
                 }
                 result = nr;
-                memcpy(result + len, p + m.rm_so, ml);
+                memcpy(result + len, p + m[0].rm_so, ml);
                 len += ml;
             } else {
+                char *nr = realloc(result, len + 2);
+                if (!nr) {
+                    free(result);
+                    return -1;
+                }
+                result = nr;
                 result[len++] = st->repl[i];
             }
         }
         any = 1;
-        if (m.rm_eo == m.rm_so) {
-            if (p[m.rm_eo] == 0) {
-                p += m.rm_eo;
+        if (m[0].rm_eo == m[0].rm_so) {
+            if (p[m[0].rm_eo] == 0) {
+                p += m[0].rm_eo;
                 break;
             }
-            result[len++] = p[m.rm_eo];
-            p += m.rm_eo + 1;
+            result[len++] = p[m[0].rm_eo];
+            p += m[0].rm_eo + 1;
         } else {
-            p += m.rm_eo;
+            p += m[0].rm_eo;
         }
         if (!st->global && st->nth <= 1) break;
         if (!st->global && seen >= want) break;
@@ -2556,14 +2595,29 @@ int lb_applet_printf(lb_ctx_t *ctx, int argc, char **argv) {
                         t++;
                     }
                 } else if (conv == 's' || conv == 'c') {
-                    spec[n++] = (conv == 's') ? 's' : 'c';
-                    spec[n] = 0;
-                    if (conv == 's')
-                        snprintf(buf, sizeof(buf), spec, val ? val : "");
-                    else
-                        snprintf(buf, sizeof(buf), spec,
-                                 (val && val[0]) ? val[0] : 0);
-                    if (lb_puts_fd(ctx->fd_out, buf) != 0) return 1;
+                    if (conv == 's' && n == 1) {
+                        /* plain %s: stream full string (no 512-byte snprintf cap) */
+                        const char *s = val ? val : "";
+                        if (s[0] && lb_write_all(ctx->fd_out, s, strlen(s)) != 0) return 1;
+                    } else if (conv == 's') {
+                        char *dyn = NULL;
+                        size_t need = (val ? strlen(val) : 0) + 64;
+                        spec[n++] = 's';
+                        spec[n] = 0;
+                        dyn = malloc(need);
+                        if (!dyn) return 1;
+                        snprintf(dyn, need, spec, val ? val : "");
+                        if (lb_puts_fd(ctx->fd_out, dyn) != 0) {
+                            free(dyn);
+                            return 1;
+                        }
+                        free(dyn);
+                    } else {
+                        spec[n++] = 'c';
+                        spec[n] = 0;
+                        snprintf(buf, sizeof(buf), spec, (val && val[0]) ? val[0] : 0);
+                        if (lb_puts_fd(ctx->fd_out, buf) != 0) return 1;
+                    }
                 } else if (strchr("diouxX", conv)) {
                     long long v = val ? strtoll(val, NULL, 0) : 0;
                     spec[n++] = conv;

@@ -117,6 +117,7 @@ static const lb_applet_ent_t applets[] = {
     LB_APPLET_FULL("logger", lb_applet_logger)
     LB_APPLET_FULL("route", lb_applet_route)
     LB_APPLET_FULL("wget", lb_applet_wget)
+    LB_APPLET_FULL("curl", lb_applet_curl)
     LB_APPLET_FULL("nc", lb_applet_nc)
     LB_APPLET_CORE("pwd", lb_applet_pwd)
     LB_APPLET_CORE("printenv", lb_applet_printenv)

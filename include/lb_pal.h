@@ -292,6 +292,8 @@ int lb_group_ids(char *buf, size_t n);
 int lb_group_name(int gid, char *buf, size_t n);
 int lb_http_get_opt(const char *url, char **body, size_t *len, const char *extra, int timeout_ms,
                     long long offset);
+int lb_http_get_ex(const char *url, char **body, size_t *len, const char *extra, int timeout_ms,
+                   long long offset, int *status_out, char *location, size_t location_n);
 int lb_nc_relay(const char *host, int port, int listen_mode, int udp, int local_port, int timeout_ms,
                 int probe, int fd_in, int fd_out);
 int lb_sock_read(int fd, void *buf, size_t n);

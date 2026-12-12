@@ -241,6 +241,7 @@ int lb_applet_hwclock(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_logger(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_route(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_wget(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_curl(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_nc(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_pwd(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_printenv(lb_ctx_t *ctx, int argc, char **argv);
@@ -589,6 +590,11 @@ int lb_inflate_raw(const unsigned char *in, size_t n, unsigned char **out, size_
 int lb_gunzip_mem(const unsigned char *in, size_t n, unsigned char **out, size_t *outn);
 int lb_tls_client(const char *host, int port, int fd_in, int fd_out);
 int lb_tls_server(int port, int fd_in, int fd_out);
+/* HTTPS GET (TLS 1.2). Returns 0 and malloc'd body; follows no redirects.
+ * Optional status_out / location capture HTTP status and Location header. */
+int lb_tls_http_get(const char *url, char **body, size_t *len, const char *extra, int timeout_ms);
+int lb_tls_http_get_ex(const char *url, char **body, size_t *len, const char *extra, int timeout_ms,
+                       int *status_out, char *location, size_t location_n);
 int lb_bz2_encode(const unsigned char *in, size_t n, unsigned char **out, size_t *outn);
 int lb_bz2_decode(const unsigned char *in, size_t n, unsigned char **out, size_t *outn);
 int lb_xz_encode(const unsigned char *in, size_t n, unsigned char **out, size_t *outn);

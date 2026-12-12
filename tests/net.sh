@@ -67,9 +67,14 @@ if [ -z "$run" ]; then
     [ -n "$port" ] || fail "httpd port"
     $run "$bin" wget -O got.txt "http://127.0.0.1:$port/hello.txt" || fail "wget httpd"
     got=$(trim < got.txt)
+    [ "$got" = "hello-httpd" ] || fail "httpd body [$got]"
+    out=$($run "$bin" curl -s "http://127.0.0.1:$port/hello.txt" | trim)
+    [ "$out" = "hello-httpd" ] || fail "curl stdout [$out]"
+    $run "$bin" curl -s -o curlout.txt "http://127.0.0.1:$port/hello.txt" || fail "curl -o"
+    got=$(trim < curlout.txt)
+    [ "$got" = "hello-httpd" ] || fail "curl -o body [$got]"
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
-    [ "$got" = "hello-httpd" ] || fail "httpd body [$got]"
 fi
 
 if [ -n "$run" ]; then

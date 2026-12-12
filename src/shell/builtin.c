@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "sh.h"
+#include "regex.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -409,7 +410,9 @@ static int bi_sh(lb_ctx_t *ctx, int argc, char **argv) {
         }
     } else if (argi < argc && strcmp(argv[argi], "-s") == 0) {
         set_arg0(ctx, "sh");
-        if (argi + 1 < argc) lb_pos_set(ctx, argc, argv, argi + 1);
+        argi++;
+        if (argi < argc && strcmp(argv[argi], "--") == 0) argi++;
+        if (argi < argc) lb_pos_set(ctx, argc, argv, argi);
         rc = lb_sh_run_stdin(ctx);
     } else if (argi < argc && argv[argi][0] != '-') {
         set_arg0(ctx, argv[argi]);
@@ -505,6 +508,22 @@ static int bi_set(lb_ctx_t *ctx, int argc, char **argv) {
                 if (*p == 'e') ctx->errexit = on;
                 else if (*p == 'u') ctx->nounset = on;
                 else if (*p == 'C') ctx->noclobber = on;
+                else if (*p == 'o') {
+                    /* bash: -euo pipefail → -e -u -o pipefail */
+                    const char *opt;
+                    if (p[1]) {
+                        opt = p + 1;
+                        p += strlen(p) - 1;
+                    } else if (i + 1 < argc) {
+                        opt = argv[++i];
+                    } else {
+                        continue;
+                    }
+                    if (strcmp(opt, "pipefail") == 0) ctx->pipefail = on;
+                    else if (strcmp(opt, "errexit") == 0) ctx->errexit = on;
+                    else if (strcmp(opt, "nounset") == 0) ctx->nounset = on;
+                    else if (strcmp(opt, "noclobber") == 0) ctx->noclobber = on;
+                }
             }
             continue;
         }
@@ -896,6 +915,42 @@ static int bi_getopts(lb_ctx_t *ctx, int argc, char **argv) {
     }
 }
 
+static int command_find_path(lb_ctx_t *ctx, const char *name, char *out, size_t outn) {
+    const char *path = NULL;
+    const char *p;
+    lb_ctx_env_get(ctx, "PATH", &path);
+    if (!path || !path[0]) path = "/usr/bin:/bin:/sbin";
+    if (strchr(name, '/') || strchr(name, '\\')) {
+        lb_stat_t st;
+        char resolved[LB_PATH_MAX];
+        if (lb_path_resolve(ctx, name, resolved, sizeof(resolved)) != 0) return -1;
+        if (lb_stat(resolved, &st) != 0) return -1;
+        snprintf(out, outn, "%s", resolved);
+        return 0;
+    }
+    p = path;
+    while (*p) {
+        const char *end = p;
+        size_t len;
+        char cand[LB_PATH_MAX];
+        lb_stat_t st;
+        while (*end && *end != ':' && *end != ';') end++;
+        len = (size_t)(end - p);
+        if (len > 0 && len + 1 + strlen(name) + 1 < sizeof(cand)) {
+            memcpy(cand, p, len);
+            cand[len] = '/';
+            strcpy(cand + len + 1, name);
+            if (lb_stat(cand, &st) == 0) {
+                snprintf(out, outn, "%s", cand);
+                return 0;
+            }
+        }
+        if (!*end) break;
+        p = end + 1;
+    }
+    return -1;
+}
+
 static int bi_command(lb_ctx_t *ctx, int argc, char **argv) {
     int i = 1;
     int verbose = 0;
@@ -905,14 +960,18 @@ static int bi_command(lb_ctx_t *ctx, int argc, char **argv) {
     }
     if (i >= argc) return 1;
     if (verbose) {
+        char path[LB_PATH_MAX];
         if (lb_builtin_lookup(argv[i]) || lb_func_has(ctx, argv[i]) || lb_applet_lookup(argv[i])) {
             lb_puts_fd(ctx->fd_out, argv[i]);
             lb_puts_fd(ctx->fd_out, "\n");
             return 0;
         }
-        lb_puts_fd(ctx->fd_out, argv[i]);
-        lb_puts_fd(ctx->fd_out, "\n");
-        return 0;
+        if (command_find_path(ctx, argv[i], path, sizeof(path)) == 0) {
+            lb_puts_fd(ctx->fd_out, path);
+            lb_puts_fd(ctx->fd_out, "\n");
+            return 0;
+        }
+        return 1;
     }
     return lb_exec_argv(ctx, argc - i, argv + i);
 }
@@ -1063,6 +1122,18 @@ static int dbracket_eval(lb_ctx_t *ctx, int argc, char **argv, int *status) {
     }
     if (argc == 3 && strcmp(argv[1], "!=") == 0) {
         *status = lb_pat_match(argv[2], argv[0]) ? 1 : 0;
+        return *status;
+    }
+    if (argc == 3 && strcmp(argv[1], "=~") == 0) {
+        regex_t re;
+        int ok;
+        if (regcomp(&re, argv[2], REG_EXTENDED | REG_NOSUB) != 0) {
+            *status = 2;
+            return *status;
+        }
+        ok = regexec(&re, argv[0], 0, NULL, 0) == 0;
+        regfree(&re);
+        *status = ok ? 0 : 1;
         return *status;
     }
     return test_eval(ctx, argc, argv, status);

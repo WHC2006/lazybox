@@ -5,6 +5,9 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
+#if !defined(_WIN32)
+#include <sys/utsname.h>
+#endif
 
 int lb_applet_true(lb_ctx_t *ctx, int argc, char **argv) {
     (void)ctx;
@@ -75,9 +78,33 @@ int lb_applet_uname(lb_ctx_t *ctx, int argc, char **argv) {
         int first = 1;
         char line[512];
         size_t n = 0;
-        if (lb_ctx_env_get(ctx, "HOSTNAME", &host) != 0 || !host || !host[0])
-            if (lb_ctx_env_get(ctx, "COMPUTERNAME", &host) != 0 || !host || !host[0])
-                host = "localhost";
+        const char *sys = LB_SYSNAME;
+        const char *rel = "";
+        const char *ver = "";
+        const char *mach = LB_MACHINE;
+        char relbuf[128], verbuf[256], sysbuf[64], machbuf[64], nodebuf[256];
+#if !defined(_WIN32)
+        struct utsname u;
+        if (uname(&u) == 0) {
+            snprintf(sysbuf, sizeof(sysbuf), "%s", u.sysname);
+            snprintf(relbuf, sizeof(relbuf), "%s", u.release);
+            snprintf(verbuf, sizeof(verbuf), "%s", u.version);
+            snprintf(machbuf, sizeof(machbuf), "%s", u.machine);
+            snprintf(nodebuf, sizeof(nodebuf), "%s", u.nodename);
+            sys = sysbuf;
+            rel = relbuf;
+            ver = verbuf;
+            mach = machbuf;
+            host = nodebuf;
+        }
+#endif
+        if (!host || !host[0]) {
+            if (lb_ctx_env_get(ctx, "HOSTNAME", &host) != 0 || !host || !host[0])
+                if (lb_ctx_env_get(ctx, "COMPUTERNAME", &host) != 0 || !host || !host[0])
+                    host = "localhost";
+        }
+        if (!rel[0]) rel = "unknown";
+        if (!ver[0]) ver = "unknown";
         line[0] = 0;
 #define UNAME_PART(str)                                                    \
     do {                                                                   \
@@ -85,13 +112,13 @@ int lb_applet_uname(lb_ctx_t *ctx, int argc, char **argv) {
                               first ? "" : " ", (str));                    \
         first = 0;                                                         \
     } while (0)
-        if (do_s) UNAME_PART(LB_SYSNAME);
+        if (do_s) UNAME_PART(sys);
         if (do_n) UNAME_PART(host);
-        if (do_r) UNAME_PART("lazybox");
-        if (do_v) UNAME_PART("lazybox");
-        if (do_m) UNAME_PART(LB_MACHINE);
-        if (do_p) UNAME_PART(LB_MACHINE);
-        if (do_i) UNAME_PART(LB_MACHINE);
+        if (do_r) UNAME_PART(rel);
+        if (do_v) UNAME_PART(ver);
+        if (do_m) UNAME_PART(mach);
+        if (do_p) UNAME_PART(mach);
+        if (do_i) UNAME_PART(mach);
         if (do_o) UNAME_PART(
 #if defined(_WIN32)
             "Windows"

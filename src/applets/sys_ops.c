@@ -271,9 +271,182 @@ static void print_hash(lb_ctx_t *ctx, unsigned char hash[32], const char *name) 
     lb_puts_fd(ctx->fd_out, "\n");
 }
 
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int parse_sha256_hex(const char *s, unsigned char out[32]) {
+    int i;
+    for (i = 0; i < 32; i++) {
+        int hi = hex_nibble(s[i * 2]);
+        int lo = hex_nibble(s[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return -1;
+        out[i] = (unsigned char)((hi << 4) | lo);
+    }
+    return 0;
+}
+
+static int sha256sum_check_line(lb_ctx_t *ctx, const char *line, int *ok_out) {
+    unsigned char expect[32], got[32];
+    char path[LB_PATH_MAX];
+    const char *p = line;
+    const char *name;
+    int fd, binary = 0;
+    size_t i;
+    char shown[LB_PATH_MAX + 16];
+    while (*p == ' ' || *p == '\t') p++;
+    if (!*p || *p == '#') {
+        *ok_out = 1;
+        return 0;
+    }
+    if (parse_sha256_hex(p, expect) != 0) return -1;
+    p += 64;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '*') {
+        binary = 1;
+        p++;
+    } else if (*p == ' ') {
+        p++;
+    }
+    (void)binary;
+    name = p;
+    while (*p && *p != '\n' && *p != '\r') p++;
+    if (p == name) return -1;
+    {
+        size_t n = (size_t)(p - name);
+        if (n >= sizeof(path)) n = sizeof(path) - 1;
+        memcpy(path, name, n);
+        path[n] = 0;
+        /* trim trailing spaces */
+        while (n > 0 && (path[n - 1] == ' ' || path[n - 1] == '\t')) path[--n] = 0;
+    }
+    if (strcmp(path, "-") == 0) fd = ctx->fd_in;
+    else {
+        char resolved[LB_PATH_MAX];
+        if (lb_path_resolve(ctx, path, resolved, sizeof(resolved)) != 0) return -1;
+        fd = lb_open(resolved, LB_O_RDONLY, 0);
+        if (fd < 0) return -1;
+    }
+    if (hash_fd(fd, got) != 0) {
+        if (strcmp(path, "-") != 0) lb_close(fd);
+        return -1;
+    }
+    if (strcmp(path, "-") != 0) lb_close(fd);
+    *ok_out = 1;
+    for (i = 0; i < 32; i++) {
+        if (got[i] != expect[i]) {
+            *ok_out = 0;
+            break;
+        }
+    }
+    snprintf(shown, sizeof(shown), "%s: %s\n", path, *ok_out ? "OK" : "FAILED");
+    lb_puts_fd(ctx->fd_out, shown);
+    return 0;
+}
+
 int lb_applet_sha256sum(lb_ctx_t *ctx, int argc, char **argv) {
-    int i, rc = 0;
+    int i, rc = 0, check = 0;
     unsigned char hash[32];
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--check") == 0) check = 1;
+        else break;
+    }
+    if (check) {
+        int any = 0;
+        if (i >= argc) {
+            /* check lines from stdin */
+            char line[LB_PATH_MAX + 96];
+            size_t n = 0;
+            for (;;) {
+                char ch;
+                int r = lb_read(ctx->fd_in, &ch, 1);
+                if (r <= 0) break;
+                if (ch == '\n') {
+                    int ok = 0;
+                    line[n] = 0;
+                    any = 1;
+                    if (sha256sum_check_line(ctx, line, &ok) != 0 || !ok) rc = 1;
+                    n = 0;
+                } else if (n + 1 < sizeof(line)) {
+                    line[n++] = ch;
+                }
+            }
+            if (n) {
+                int ok = 0;
+                line[n] = 0;
+                any = 1;
+                if (sha256sum_check_line(ctx, line, &ok) != 0 || !ok) rc = 1;
+            }
+            return any ? rc : 1;
+        }
+        for (; i < argc; i++) {
+            char path[LB_PATH_MAX];
+            char *text = NULL;
+            size_t tn = 0;
+            int fd;
+            char line[LB_PATH_MAX + 96];
+            size_t n = 0, off;
+            if (lb_path_resolve(ctx, argv[i], path, sizeof(path)) != 0) {
+                rc = 1;
+                continue;
+            }
+            fd = lb_open(path, LB_O_RDONLY, 0);
+            if (fd < 0) {
+                lb_puts_fd(ctx->fd_err, "sha256sum: cannot open\n");
+                rc = 1;
+                continue;
+            }
+            /* read whole checklist */
+            for (;;) {
+                char buf[4096];
+                int r = lb_read(fd, buf, sizeof(buf));
+                char *nd;
+                if (r < 0) {
+                    rc = 1;
+                    break;
+                }
+                if (r == 0) break;
+                nd = realloc(text, tn + (size_t)r + 1);
+                if (!nd) {
+                    free(text);
+                    text = NULL;
+                    rc = 1;
+                    break;
+                }
+                text = nd;
+                memcpy(text + tn, buf, (size_t)r);
+                tn += (size_t)r;
+                text[tn] = 0;
+            }
+            lb_close(fd);
+            if (!text) {
+                rc = 1;
+                continue;
+            }
+            off = 0;
+            while (off <= tn) {
+                int ok = 0;
+                if (off == tn || text[off] == '\n') {
+                    line[n] = 0;
+                    if (n) {
+                        any = 1;
+                        if (sha256sum_check_line(ctx, line, &ok) != 0 || !ok) rc = 1;
+                    }
+                    n = 0;
+                    if (off == tn) break;
+                    off++;
+                    continue;
+                }
+                if (text[off] != '\r' && n + 1 < sizeof(line)) line[n++] = text[off];
+                off++;
+            }
+            free(text);
+        }
+        return any ? rc : 1;
+    }
     if (argc < 2) {
         if (hash_fd(ctx->fd_in, hash) != 0) return 1;
         print_hash(ctx, hash, "-");

@@ -404,8 +404,112 @@ static void aes_cbc_dec(const unsigned char *key, int klen, unsigned char iv[16]
     }
 }
 
+/* AES-GCM (TLS 1.2 AEAD) */
+static void gcm_mul(unsigned char x[16], const unsigned char y[16]) {
+    unsigned char z[16] = {0}, v[16];
+    int i, j;
+    memcpy(v, y, 16);
+    for (i = 0; i < 16; i++) {
+        for (j = 7; j >= 0; j--) {
+            unsigned char bit = (unsigned char)((x[i] >> j) & 1);
+            if (bit) {
+                int k;
+                for (k = 0; k < 16; k++) z[k] ^= v[k];
+            }
+            {
+                int lsb = v[15] & 1;
+                int k;
+                for (k = 15; k > 0; k--) v[k] = (unsigned char)((v[k] >> 1) | ((v[k - 1] & 1) << 7));
+                v[0] >>= 1;
+                if (lsb) v[0] ^= 0xe1;
+            }
+        }
+    }
+    memcpy(x, z, 16);
+}
+
+static void gcm_ghash(const unsigned char h[16], const unsigned char *aad, size_t aadn,
+                      const unsigned char *ct, size_t ctn, unsigned char out[16]) {
+    unsigned char y[16] = {0};
+    size_t i, off;
+    for (off = 0; off < aadn; off += 16) {
+        unsigned char block[16] = {0};
+        size_t take = aadn - off;
+        if (take > 16) take = 16;
+        memcpy(block, aad + off, take);
+        for (i = 0; i < 16; i++) y[i] ^= block[i];
+        gcm_mul(y, h);
+    }
+    for (off = 0; off < ctn; off += 16) {
+        unsigned char block[16] = {0};
+        size_t take = ctn - off;
+        if (take > 16) take = 16;
+        memcpy(block, ct + off, take);
+        for (i = 0; i < 16; i++) y[i] ^= block[i];
+        gcm_mul(y, h);
+    }
+    {
+        unsigned char lenb[16] = {0};
+        uint64_t al = (uint64_t)aadn * 8, cl = (uint64_t)ctn * 8;
+        for (i = 0; i < 8; i++) {
+            lenb[i] = (unsigned char)(al >> (56 - i * 8));
+            lenb[8 + i] = (unsigned char)(cl >> (56 - i * 8));
+        }
+        for (i = 0; i < 16; i++) y[i] ^= lenb[i];
+        gcm_mul(y, h);
+    }
+    memcpy(out, y, 16);
+}
+
+static void aes_ctr_blocks(const unsigned char *key, int klen, unsigned char ctr[16],
+                           const unsigned char *in, unsigned char *out, size_t n) {
+    unsigned char rk[240], stream[16];
+    int nr;
+    size_t off;
+    aes_expand(key, klen / 4, rk, &nr);
+    for (off = 0; off < n; off += 16) {
+        size_t i, take = n - off;
+        int c;
+        if (take > 16) take = 16;
+        aes_encrypt(ctr, stream, rk, nr);
+        for (i = 0; i < take; i++) out[off + i] = (unsigned char)(in[off + i] ^ stream[i]);
+        for (c = 15; c >= 12; c--) {
+            if (++ctr[c]) break;
+        }
+    }
+}
+
+/* nonce is 12 bytes. On encrypt: CTR then GHASH(ciphertext). On decrypt: GHASH then CTR. */
+static void aes_gcm_crypt(int encrypt, const unsigned char *key, int klen, const unsigned char nonce[12],
+                          const unsigned char *aad, size_t aadn, unsigned char *data, size_t n,
+                          unsigned char tag[16]) {
+    unsigned char rk[240], h[16] = {0}, j0[16], ctr[16], s[16], t[16];
+    int nr, i;
+    aes_expand(key, klen / 4, rk, &nr);
+    aes_encrypt(h, h, rk, nr);
+    memcpy(j0, nonce, 12);
+    j0[12] = 0;
+    j0[13] = 0;
+    j0[14] = 0;
+    j0[15] = 1;
+    memcpy(ctr, j0, 16);
+    for (i = 15; i >= 12; i--) {
+        if (++ctr[i]) break;
+    }
+    if (encrypt) {
+        if (n) aes_ctr_blocks(key, klen, ctr, data, data, n);
+        gcm_ghash(h, aad, aadn, data, n, s);
+    } else {
+        gcm_ghash(h, aad, aadn, data, n, s);
+        if (n) aes_ctr_blocks(key, klen, ctr, data, data, n);
+    }
+    aes_encrypt(j0, t, rk, nr);
+    for (i = 0; i < 16; i++) tag[i] = (unsigned char)(t[i] ^ s[i]);
+}
+
 /* big integers, little-endian 32-bit limbs */
-#define BN_LIMBS 160
+/* 4096-bit RSA needs 128 limbs; bn_mul scratch is ~2x before reduction. */
+#define BN_LIMBS 288
 
 typedef struct {
     uint32_t w[BN_LIMBS];
@@ -757,8 +861,10 @@ static int rsa_decrypt_pkcs1(const unsigned char *in, size_t inlen, unsigned cha
 typedef struct {
     int fd;
     int cipher; /* key length 16 or 32 */
+    int aead;   /* 0 CBC+SHA1, 1 AES-GCM */
     unsigned char client_mac[20], server_mac[20];
     unsigned char client_key[32], server_key[32];
+    unsigned char client_iv[4], server_iv[4]; /* GCM salt */
     uint64_t send_seq, recv_seq;
     int ready;
     int is_server;
@@ -824,44 +930,78 @@ static void mac_block(const unsigned char *mac, uint64_t seq, unsigned char type
 }
 
 static int tls_send_enc(tls_t *t, unsigned char type, const unsigned char *p, size_t n) {
-    unsigned char mac[20];
-    size_t plain = n + 20;
-    size_t pad = 16 - (plain % 16);
-    size_t total;
-    unsigned char *buf, iv[16], cbciv[16];
-    const unsigned char *key, *mack;
+    const unsigned char *key = t->is_server ? t->server_key : t->client_key;
+    const unsigned char *salt = t->is_server ? t->server_iv : t->client_iv;
     int klen = t->cipher;
-    size_t i;
-    if (pad == 0) pad = 16;
-    total = plain + pad;
-    buf = malloc(total);
-    if (!buf) return -1;
-    mack = t->is_server ? t->server_mac : t->client_mac;
-    key = t->is_server ? t->server_key : t->client_key;
-    mac_block(mack, t->send_seq, type, p, n, mac);
-    memcpy(buf, p, n);
-    memcpy(buf + n, mac, 20);
-    for (i = 0; i < pad; i++) buf[plain + i] = (unsigned char)(pad - 1);
-    lb_random(iv, 16);
-    memcpy(cbciv, iv, 16);
-    aes_cbc_enc(key, klen, cbciv, buf, buf, total);
-    {
-        unsigned char hdr[5];
-        size_t rec = 16 + total;
+    if (t->aead) {
+        unsigned char *buf, nonce[12], aad[13], tag[16], expl[8], hdr[5];
+        size_t i, rec;
+        buf = malloc(n ? n : 1);
+        if (!buf) return -1;
+        if (n) memcpy(buf, p, n);
+        memcpy(nonce, salt, 4);
+        for (i = 0; i < 8; i++) {
+            expl[i] = (unsigned char)(t->send_seq >> (56 - (int)i * 8));
+            nonce[4 + i] = expl[i];
+        }
+        for (i = 0; i < 8; i++) aad[i] = expl[i];
+        aad[8] = type;
+        aad[9] = 3;
+        aad[10] = 3;
+        aad[11] = (unsigned char)(n >> 8);
+        aad[12] = (unsigned char)n;
+        aes_gcm_crypt(1, key, klen, nonce, aad, 13, buf, n, tag);
+        rec = 8 + n + 16;
         hdr[0] = type;
         hdr[1] = 3;
         hdr[2] = 3;
         hdr[3] = (unsigned char)(rec >> 8);
         hdr[4] = (unsigned char)rec;
-        if (lb_sock_write(t->fd, hdr, 5) != 0 || lb_sock_write(t->fd, iv, 16) != 0 ||
-            lb_sock_write(t->fd, buf, total) != 0) {
+        if (lb_sock_write(t->fd, hdr, 5) != 0 || lb_sock_write(t->fd, expl, 8) != 0 ||
+            (n && lb_sock_write(t->fd, buf, n) != 0) || lb_sock_write(t->fd, tag, 16) != 0) {
             free(buf);
             return -1;
         }
+        t->send_seq++;
+        free(buf);
+        return 0;
     }
-    t->send_seq++;
-    free(buf);
-    return 0;
+    {
+        unsigned char mac[20];
+        size_t plain = n + 20;
+        size_t pad = 16 - (plain % 16);
+        size_t total, i;
+        unsigned char *buf, iv[16], cbciv[16];
+        const unsigned char *mack = t->is_server ? t->server_mac : t->client_mac;
+        if (pad == 0) pad = 16;
+        total = plain + pad;
+        buf = malloc(total);
+        if (!buf) return -1;
+        mac_block(mack, t->send_seq, type, p, n, mac);
+        memcpy(buf, p, n);
+        memcpy(buf + n, mac, 20);
+        for (i = 0; i < pad; i++) buf[plain + i] = (unsigned char)(pad - 1);
+        lb_random(iv, 16);
+        memcpy(cbciv, iv, 16);
+        aes_cbc_enc(key, klen, cbciv, buf, buf, total);
+        {
+            unsigned char hdr[5];
+            size_t rec = 16 + total;
+            hdr[0] = type;
+            hdr[1] = 3;
+            hdr[2] = 3;
+            hdr[3] = (unsigned char)(rec >> 8);
+            hdr[4] = (unsigned char)rec;
+            if (lb_sock_write(t->fd, hdr, 5) != 0 || lb_sock_write(t->fd, iv, 16) != 0 ||
+                lb_sock_write(t->fd, buf, total) != 0) {
+                free(buf);
+                return -1;
+            }
+        }
+        t->send_seq++;
+        free(buf);
+        return 0;
+    }
 }
 
 static int tls_recv_rec(tls_t *t, unsigned char *type, unsigned char *out, size_t *outn) {
@@ -888,45 +1028,86 @@ static int tls_recv_rec(tls_t *t, unsigned char *type, unsigned char *out, size_
         }
     }
     if (t->ready && hdr[0] != 20) {
-        unsigned char iv[16], *plain;
-        size_t clen, plen, pad, i;
-        const unsigned char *key, *mack;
-        unsigned char mac[20];
-        if (n < 16 + 16) {
-            free(rec);
-            return -1;
-        }
-        memcpy(iv, rec, 16);
-        clen = n - 16;
-        plain = malloc(clen);
-        if (!plain) {
-            free(rec);
-            return -1;
-        }
-        key = t->is_server ? t->client_key : t->server_key;
-        mack = t->is_server ? t->client_mac : t->server_mac;
-        aes_cbc_dec(key, t->cipher, iv, rec + 16, plain, clen);
-        pad = plain[clen - 1];
-        if (pad + 1 > clen || clen < 20 + pad + 1) {
+        const unsigned char *key = t->is_server ? t->client_key : t->server_key;
+        const unsigned char *salt = t->is_server ? t->client_iv : t->server_iv;
+        if (t->aead) {
+            unsigned char nonce[12], aad[13], tag[16], got[16], *plain;
+            size_t i, ctn;
+            if (n < 8 + 16) {
+                free(rec);
+                return -1;
+            }
+            ctn = n - 8 - 16;
+            plain = malloc(ctn ? ctn : 1);
+            if (!plain) {
+                free(rec);
+                return -1;
+            }
+            if (ctn) memcpy(plain, rec + 8, ctn);
+            memcpy(nonce, salt, 4);
+            memcpy(nonce + 4, rec, 8);
+            for (i = 0; i < 8; i++) aad[i] = (unsigned char)(t->recv_seq >> (56 - (int)i * 8));
+            aad[8] = hdr[0];
+            aad[9] = 3;
+            aad[10] = 3;
+            aad[11] = (unsigned char)(ctn >> 8);
+            aad[12] = (unsigned char)ctn;
+            memcpy(got, rec + 8 + ctn, 16);
+            aes_gcm_crypt(0, key, t->cipher, nonce, aad, 13, plain, ctn, tag);
+            for (i = 0; i < 16; i++) {
+                if (tag[i] != got[i]) {
+                    free(plain);
+                    free(rec);
+                    return -1;
+                }
+            }
+            if (ctn) memcpy(out, plain, ctn);
+            *outn = ctn;
+            t->recv_seq++;
             free(plain);
             free(rec);
-            return -1;
+            return 0;
         }
-        plen = clen - pad - 1 - 20;
-        mac_block(mack, t->recv_seq, hdr[0], plain, plen, mac);
-        for (i = 0; i < 20; i++) {
-            if (mac[i] != plain[plen + i]) {
+        {
+            unsigned char iv[16], *plain;
+            size_t clen, plen, pad, i;
+            const unsigned char *mack;
+            unsigned char mac[20];
+            if (n < 16 + 16) {
+                free(rec);
+                return -1;
+            }
+            memcpy(iv, rec, 16);
+            clen = n - 16;
+            plain = malloc(clen);
+            if (!plain) {
+                free(rec);
+                return -1;
+            }
+            mack = t->is_server ? t->client_mac : t->server_mac;
+            aes_cbc_dec(key, t->cipher, iv, rec + 16, plain, clen);
+            pad = plain[clen - 1];
+            if (pad + 1 > clen || clen < 20 + pad + 1) {
                 free(plain);
                 free(rec);
                 return -1;
             }
+            plen = clen - pad - 1 - 20;
+            mac_block(mack, t->recv_seq, hdr[0], plain, plen, mac);
+            for (i = 0; i < 20; i++) {
+                if (mac[i] != plain[plen + i]) {
+                    free(plain);
+                    free(rec);
+                    return -1;
+                }
+            }
+            memcpy(out, plain, plen);
+            *outn = plen;
+            t->recv_seq++;
+            free(plain);
+            free(rec);
+            return 0;
         }
-        memcpy(out, plain, plen);
-        *outn = plen;
-        t->recv_seq++;
-        free(plain);
-        free(rec);
-        return 0;
     }
     memcpy(out, rec, n);
     *outn = n;
@@ -939,6 +1120,15 @@ static void keys_from_master(tls_t *t) {
     size_t need;
     memcpy(seed, t->srand, 32);
     memcpy(seed + 32, t->crand, 32);
+    if (t->aead) {
+        need = (size_t)t->cipher * 2 + 8;
+        tls_prf(t->master, 48, "key expansion", seed, 64, block, need);
+        memcpy(t->client_key, block, (size_t)t->cipher);
+        memcpy(t->server_key, block + t->cipher, (size_t)t->cipher);
+        memcpy(t->client_iv, block + t->cipher * 2, 4);
+        memcpy(t->server_iv, block + t->cipher * 2 + 4, 4);
+        return;
+    }
     need = 40 + (size_t)t->cipher * 2 + 32;
     tls_prf(t->master, 48, "key expansion", seed, 64, block, need);
     memcpy(t->client_mac, block, 20);
@@ -960,6 +1150,7 @@ static int tls_handshake_client(tls_t *t, const char *host) {
     bn_t mod, exp;
     unsigned char premaster[48], enc[512];
     size_t enclen = 0;
+    /* enc[512] covers up to 4096-bit moduli */
     unsigned char seed[64];
     int got_done = 0;
     memset(mod.w, 0, sizeof(mod.w));
@@ -974,7 +1165,11 @@ static int tls_handshake_client(tls_t *t, const char *host) {
     n += 32;
     hello[n++] = 0;
     hello[n++] = 0;
-    hello[n++] = 4;
+    hello[n++] = 8;
+    hello[n++] = 0x00;
+    hello[n++] = 0x9c; /* TLS_RSA_WITH_AES_128_GCM_SHA256 */
+    hello[n++] = 0x00;
+    hello[n++] = 0x9d; /* TLS_RSA_WITH_AES_256_GCM_SHA256 */
     hello[n++] = 0x00;
     hello[n++] = 0x2f;
     hello[n++] = 0x00;
@@ -1024,37 +1219,99 @@ static int tls_handshake_client(tls_t *t, const char *host) {
     if (hs_add(t, hello, n) != 0) return -1;
     if (tls_send_plain(t, 22, hello, n) != 0) return -1;
 
-    while (!got_done) {
-        size_t off = 0;
-        if (tls_recv_rec(t, &type, rec, &rn) != 0) {
-            return -1;
-        }
-        if (type != 22) {
-            return -1;
-        }
-        if (hs_add(t, rec, rn) != 0) return -1;
-        while (off + 4 <= rn) {
-            unsigned char ht = rec[off];
-            size_t hl = ((size_t)rec[off + 1] << 16) | ((size_t)rec[off + 2] << 8) | rec[off + 3];
-            const unsigned char *body = rec + off + 4;
-            if (off + 4 + hl > rn) break;
-            if (ht == 2) {
-                int suite;
-                if (hl < 35) return -1;
-                memcpy(t->srand, body + 2, 32);
-                suite = (body[2 + 32 + 1 + body[2 + 32]] << 8) | body[2 + 32 + 1 + body[2 + 32] + 1];
-                t->cipher = suite == 0x35 ? 32 : 16;
-            } else if (ht == 11) {
-                size_t clen = ((size_t)body[3] << 16) | ((size_t)body[4] << 8) | body[5];
-                if (parse_rsa_pub(body + 6, clen, &mod, &exp) != 0 &&
-                    parse_rsa_pub(tls_cert_der, tls_cert_der_len, &mod, &exp) != 0) {
+    /* Reassemble handshake messages across TLS records (large cert chains). */
+    {
+        unsigned char *msg = NULL;
+        size_t msg_n = 0, msg_cap = 0;
+        while (!got_done) {
+            if (tls_recv_rec(t, &type, rec, &rn) != 0) {
+                free(msg);
+                return -1;
+            }
+            if (type == 21) {
+                free(msg);
+                return -1;
+            }
+            if (type != 22) {
+                free(msg);
+                return -1;
+            }
+            if (hs_add(t, rec, rn) != 0) {
+                free(msg);
+                return -1;
+            }
+            if (msg_n + rn > msg_cap) {
+                size_t nc = msg_cap ? msg_cap * 2 : 8192;
+                unsigned char *nb;
+                while (nc < msg_n + rn) nc *= 2;
+                nb = realloc(msg, nc);
+                if (!nb) {
+                    free(msg);
                     return -1;
                 }
-            } else if (ht == 14) {
-                got_done = 1;
+                msg = nb;
+                msg_cap = nc;
             }
-            off += 4 + hl;
+            memcpy(msg + msg_n, rec, rn);
+            msg_n += rn;
+            while (msg_n >= 4) {
+                unsigned char ht = msg[0];
+                size_t hl = ((size_t)msg[1] << 16) | ((size_t)msg[2] << 8) | msg[3];
+                const unsigned char *body;
+                if (msg_n < 4 + hl) break;
+                body = msg + 4;
+                if (ht == 2) {
+                    int suite;
+                    size_t sid_len;
+                    if (hl < 35) {
+                        free(msg);
+                        return -1;
+                    }
+                    memcpy(t->srand, body + 2, 32);
+                    sid_len = body[34];
+                    if (35 + sid_len + 2 > hl) {
+                        free(msg);
+                        return -1;
+                    }
+                    suite = (body[35 + sid_len] << 8) | body[35 + sid_len + 1];
+                    if (suite == 0x9d) {
+                        t->cipher = 32;
+                        t->aead = 1;
+                    } else if (suite == 0x9c) {
+                        t->cipher = 16;
+                        t->aead = 1;
+                    } else if (suite == 0x35) {
+                        t->cipher = 32;
+                        t->aead = 0;
+                    } else {
+                        t->cipher = 16;
+                        t->aead = 0;
+                    }
+                } else if (ht == 11) {
+                    size_t clen;
+                    if (hl < 6) {
+                        free(msg);
+                        return -1;
+                    }
+                    clen = ((size_t)body[3] << 16) | ((size_t)body[4] << 8) | body[5];
+                    if (6 + clen > hl) {
+                        free(msg);
+                        return -1;
+                    }
+                    if (parse_rsa_pub(body + 6, clen, &mod, &exp) != 0 &&
+                        parse_rsa_pub(tls_cert_der, tls_cert_der_len, &mod, &exp) != 0) {
+                        free(msg);
+                        return -1;
+                    }
+                } else if (ht == 14) {
+                    got_done = 1;
+                }
+                /* ignore ServerKeyExchange / CertificateRequest / etc. for RSA KX */
+                memmove(msg, msg + 4 + hl, msg_n - 4 - hl);
+                msg_n -= 4 + hl;
+            }
         }
+        free(msg);
     }
     premaster[0] = 3;
     premaster[1] = 3;
@@ -1063,8 +1320,11 @@ static int tls_handshake_client(tls_t *t, const char *host) {
         return -1;
     }
     {
-        unsigned char ck[520];
+        unsigned char *ck;
         size_t cn = 0;
+        if (enclen > 512) return -1;
+        ck = malloc(enclen + 8);
+        if (!ck) return -1;
         ck[cn++] = 16;
         ck[cn++] = 0;
         ck[cn++] = (unsigned char)((enclen + 2) >> 8);
@@ -1074,7 +1334,11 @@ static int tls_handshake_client(tls_t *t, const char *host) {
         memcpy(ck + cn, enc, enclen);
         cn += enclen;
         hs_add(t, ck, cn);
-        if (tls_send_plain(t, 22, ck, cn) != 0) return -1;
+        if (tls_send_plain(t, 22, ck, cn) != 0) {
+            free(ck);
+            return -1;
+        }
+        free(ck);
     }
     memcpy(seed, t->crand, 32);
     memcpy(seed + 32, t->srand, 32);
@@ -1096,7 +1360,9 @@ static int tls_handshake_client(tls_t *t, const char *host) {
         fin[3] = 12;
         memcpy(fin + 4, vd, 12);
         hs_add(t, fin, 16);
-        if (tls_send_enc(t, 22, fin, 16) != 0) return -1;
+        if (tls_send_enc(t, 22, fin, 16) != 0) {
+            return -1;
+        }
     }
     {
         int saw_ccs = 0;
@@ -1113,7 +1379,9 @@ static int tls_handshake_client(tls_t *t, const char *host) {
                 hs_add(t, rec, rn);
                 break;
             }
-            if (type == 21) return -1;
+            if (type == 21) {
+                return -1;
+            }
         }
     }
     return 0;
@@ -1271,6 +1539,140 @@ int lb_tls_client(const char *host, int port, int fd_in, int fd_out) {
     lb_close(fd);
     free(t.hs);
     return 0;
+}
+
+static void http_meta_from_raw(const char *data, int *status_out, char *location, size_t location_n) {
+    const char *line, *end;
+    if (status_out) *status_out = 0;
+    if (location && location_n) location[0] = 0;
+    if (!data) return;
+    /* status line: HTTP/1.x NNN */
+    if (strncmp(data, "HTTP/", 5) == 0) {
+        const char *sp = strchr(data, ' ');
+        if (sp && status_out) *status_out = atoi(sp + 1);
+    }
+    if (!location || !location_n) return;
+    line = data;
+    while (line && *line && !(line[0] == '\r' && line[1] == '\n')) {
+        end = strstr(line, "\r\n");
+        if (!end) break;
+        if ((end - line >= 10) && (strncmp(line, "Location:", 9) == 0 || strncmp(line, "location:", 9) == 0)) {
+            const char *v = line + 9;
+            size_t n;
+            while (*v == ' ' || *v == '\t') v++;
+            n = (size_t)(end - v);
+            if (n >= location_n) n = location_n - 1;
+            memcpy(location, v, n);
+            location[n] = 0;
+            break;
+        }
+        line = end + 2;
+        if (line[0] == '\r' && line[1] == '\n') break;
+    }
+}
+
+int lb_tls_http_get_ex(const char *url, char **body, size_t *len, const char *extra, int timeout_ms,
+                       int *status_out, char *location, size_t location_n) {
+    char host[256], path[1024], req[2048];
+    int port = 443;
+    const char *p;
+    tls_t t;
+    int fd;
+    char *data = NULL;
+    size_t used = 0, cap = 0;
+    unsigned char rec[18432];
+    (void)timeout_ms;
+    if (status_out) *status_out = 0;
+    if (location && location_n) location[0] = 0;
+    if (!url || !body || !len) return -1;
+    *body = NULL;
+    *len = 0;
+    if (strncmp(url, "https://", 8) != 0) return -1;
+    p = url + 8;
+    {
+        size_t i = 0;
+        while (*p && *p != '/' && *p != ':' && i + 1 < sizeof(host)) host[i++] = *p++;
+        host[i] = 0;
+        if (*p == ':') {
+            port = atoi(p + 1);
+            while (*p && *p != '/') p++;
+        }
+        snprintf(path, sizeof(path), "%s", *p ? p : "/");
+    }
+    memset(&t, 0, sizeof(t));
+    fd = lb_tcp_connect(host, port);
+    if (fd < 0) return -1;
+    t.fd = fd;
+    t.is_server = 0;
+    if (tls_handshake_client(&t, host) != 0) {
+        lb_close(fd);
+        free(t.hs);
+        return -1;
+    }
+    {
+        int n = snprintf(req, sizeof(req),
+                         "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\nUser-Agent: lazybox-curl\r\n", path,
+                         host);
+        if (extra && extra[0]) n += snprintf(req + n, sizeof(req) - (size_t)n, "%s\r\n", extra);
+        snprintf(req + n, sizeof(req) - (size_t)n, "\r\n");
+    }
+    if (tls_send_enc(&t, 23, (unsigned char *)req, strlen(req)) != 0) {
+        lb_close(fd);
+        free(t.hs);
+        return -1;
+    }
+    for (;;) {
+        unsigned char type;
+        size_t rn = 0;
+        int sr = 0, ir = 0;
+        if (lb_wait_io(t.fd, -1, 30000, &sr, &ir) < 0) break;
+        if (!sr) break;
+        if (tls_recv_rec(&t, &type, rec, &rn) != 0) break;
+        if (type == 21) break;
+        if (type != 23 || !rn) continue;
+        if (used + rn + 1 > cap) {
+            size_t nc = cap ? cap * 2 : 4096;
+            char *nd;
+            while (nc < used + rn + 1) nc *= 2;
+            nd = realloc(data, nc);
+            if (!nd) {
+                free(data);
+                lb_close(fd);
+                free(t.hs);
+                return -1;
+            }
+            data = nd;
+            cap = nc;
+        }
+        memcpy(data + used, rec, rn);
+        used += rn;
+    }
+    tls_send_enc(&t, 21, (unsigned char *)"\x01\x00", 2);
+    lb_close(fd);
+    free(t.hs);
+    if (!data) return -1;
+    data[used] = 0;
+    http_meta_from_raw(data, status_out, location, location_n);
+    {
+        char *sep = strstr(data, "\r\n\r\n");
+        size_t off = sep ? (size_t)(sep - data) + 4 : 0;
+        size_t bl = used > off ? used - off : 0;
+        char *out = malloc(bl + 1);
+        if (!out) {
+            free(data);
+            return -1;
+        }
+        memcpy(out, data + off, bl);
+        out[bl] = 0;
+        free(data);
+        *body = out;
+        *len = bl;
+    }
+    return 0;
+}
+
+int lb_tls_http_get(const char *url, char **body, size_t *len, const char *extra, int timeout_ms) {
+    return lb_tls_http_get_ex(url, body, len, extra, timeout_ms, NULL, NULL, 0);
 }
 
 int lb_tls_server(int port, int fd_in, int fd_out) {

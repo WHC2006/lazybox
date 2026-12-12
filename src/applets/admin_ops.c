@@ -717,7 +717,18 @@ int lb_applet_wget(lb_ctx_t *ctx, int argc, char **argv) {
         lb_stat_t st;
         if (lb_stat(path, &st) == 0) offset = st.size;
     }
-    if (lb_http_get_opt(url, &body, &len, header, timeout_ms, offset) != 0) return fail_cmd(ctx, "wget");
+    if (strncmp(url, "https://", 8) == 0) {
+        if (offset > 0) {
+            lb_puts_fd(ctx->fd_err, "wget: -c not supported for https\n");
+            return 1;
+        }
+        if (lb_tls_http_get(url, &body, &len, header, timeout_ms) != 0) {
+            lb_puts_fd(ctx->fd_err, "wget: https request failed\n");
+            return 1;
+        }
+    } else if (lb_http_get_opt(url, &body, &len, header, timeout_ms, offset) != 0) {
+        return fail_cmd(ctx, "wget");
+    }
     if (strcmp(outname, "-") == 0) {
         lb_write_all(ctx->fd_out, body, len);
         free(body);
@@ -736,6 +747,238 @@ int lb_applet_wget(lb_ctx_t *ctx, int argc, char **argv) {
     lb_close(fd);
     free(body);
     return 0;
+}
+
+static int curl_join_url(const char *base, const char *loc, char *out, size_t n) {
+    if (!loc || !loc[0] || !out || n < 8) return -1;
+    if (strncmp(loc, "http://", 7) == 0 || strncmp(loc, "https://", 8) == 0) {
+        snprintf(out, n, "%s", loc);
+        return 0;
+    }
+    if (loc[0] == '/') {
+        const char *p = base;
+        size_t i = 0;
+        if (strncmp(base, "https://", 8) == 0) p = base + 8;
+        else if (strncmp(base, "http://", 7) == 0) p = base + 7;
+        else return -1;
+        while (p[i] && p[i] != '/') i++;
+        if (strncmp(base, "https://", 8) == 0)
+            snprintf(out, n, "https://%.*s%s", (int)i, p, loc);
+        else
+            snprintf(out, n, "http://%.*s%s", (int)i, p, loc);
+        return 0;
+    }
+    /* relative path: append after last slash of base */
+    {
+        const char *slash = strrchr(base, '/');
+        if (!slash || slash < base + 8) snprintf(out, n, "%s/%s", base, loc);
+        else snprintf(out, n, "%.*s/%s", (int)(slash - base), base, loc);
+    }
+    return 0;
+}
+
+/* BusyBox-style curl: HTTP(S) GET; body to stdout by default. */
+int lb_applet_curl(lb_ctx_t *ctx, int argc, char **argv) {
+    const char *url_arg = NULL;
+    const char *outname = "-";
+    int remote_name = 0;
+    int silent = 0;
+    int fail_http = 0;
+    int follow = 0;
+    int retries = 0;
+    int timeout_ms = 0;
+    char *extra = NULL;
+    size_t extra_n = 0, extra_cap = 0;
+    char *body = NULL;
+    size_t len = 0;
+    int i, rc = 0, status = 0;
+    char path[LB_PATH_MAX];
+    char cur_url[2048];
+    char next_url[2048];
+    char location[1024];
+    int attempt, redir;
+
+    for (i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (strcmp(a, "-o") == 0 && i + 1 < argc) {
+            outname = argv[++i];
+            remote_name = 0;
+        } else if (strcmp(a, "-O") == 0) {
+            remote_name = 1;
+        } else if (strcmp(a, "-s") == 0 || strcmp(a, "--silent") == 0) {
+            silent = 1;
+        } else if (strcmp(a, "-S") == 0 || strcmp(a, "--show-error") == 0) {
+            /* keep errors even with -s */
+        } else if (strcmp(a, "-f") == 0 || strcmp(a, "--fail") == 0) {
+            fail_http = 1;
+        } else if (strcmp(a, "-k") == 0 || strcmp(a, "--insecure") == 0) {
+            /* TLS stack does not verify CA yet; accepted */
+        } else if (strcmp(a, "-L") == 0 || strcmp(a, "--location") == 0) {
+            follow = 1;
+        } else if (strcmp(a, "--retry") == 0 && i + 1 < argc) {
+            retries = atoi(argv[++i]);
+            if (retries < 0) retries = 0;
+        } else if (strcmp(a, "--progress-bar") == 0 || strcmp(a, "-#") == 0) {
+            /* no progress UI in scripts; accepted */
+        } else if ((strcmp(a, "-m") == 0 || strcmp(a, "--max-time") == 0) && i + 1 < argc) {
+            timeout_ms = atoi(argv[++i]) * 1000;
+        } else if (strcmp(a, "--connect-timeout") == 0 && i + 1 < argc) {
+            timeout_ms = atoi(argv[++i]) * 1000;
+        } else if ((strcmp(a, "-H") == 0 || strcmp(a, "--header") == 0) && i + 1 < argc) {
+            const char *h = argv[++i];
+            size_t hl = strlen(h);
+            if (extra_n + hl + 3 > extra_cap) {
+                size_t nc = extra_cap ? extra_cap * 2 : 256;
+                char *ne;
+                while (nc < extra_n + hl + 3) nc *= 2;
+                ne = realloc(extra, nc);
+                if (!ne) {
+                    free(extra);
+                    return 1;
+                }
+                extra = ne;
+                extra_cap = nc;
+            }
+            if (extra_n) {
+                extra[extra_n++] = '\r';
+                extra[extra_n++] = '\n';
+            }
+            memcpy(extra + extra_n, h, hl);
+            extra_n += hl;
+            extra[extra_n] = 0;
+        } else if ((strcmp(a, "-A") == 0 || strcmp(a, "--user-agent") == 0) && i + 1 < argc) {
+            char ua[320];
+            size_t hl;
+            snprintf(ua, sizeof(ua), "User-Agent: %s", argv[++i]);
+            hl = strlen(ua);
+            if (extra_n + hl + 3 > extra_cap) {
+                size_t nc = extra_cap ? extra_cap * 2 : 256;
+                char *ne;
+                while (nc < extra_n + hl + 3) nc *= 2;
+                ne = realloc(extra, nc);
+                if (!ne) {
+                    free(extra);
+                    return 1;
+                }
+                extra = ne;
+                extra_cap = nc;
+            }
+            if (extra_n) {
+                extra[extra_n++] = '\r';
+                extra[extra_n++] = '\n';
+            }
+            memcpy(extra + extra_n, ua, hl);
+            extra_n += hl;
+            extra[extra_n] = 0;
+        } else if (a[0] == '-' && a[1] && a[1] != '-') {
+            /* short cluster: -fsSL → -f -s -S -L */
+            const char *p;
+            for (p = a + 1; *p; p++) {
+                if (*p == 's') silent = 1;
+                else if (*p == 'S') { /* show-error */ }
+                else if (*p == 'f') fail_http = 1;
+                else if (*p == 'k') { /* insecure */ }
+                else if (*p == 'L') follow = 1;
+                else if (*p == 'O') remote_name = 1;
+                else if (*p == '#') { /* progress-bar */ }
+                else if (*p == 'o' && i + 1 < argc) {
+                    outname = argv[++i];
+                    remote_name = 0;
+                } else if ((*p == 'm' || *p == 'H' || *p == 'A' || *p == 'd' || *p == 'X' || *p == 'u' ||
+                            *p == 'e') &&
+                           i + 1 < argc) {
+                    i++;
+                }
+            }
+        } else if (a[0] == '-') {
+            /* ignore unknown long flags */
+        } else {
+            url_arg = a;
+        }
+    }
+    (void)silent;
+    if (!url_arg) {
+        lb_puts_fd(ctx->fd_err, "curl: no URL specified\n");
+        free(extra);
+        return 2;
+    }
+    snprintf(cur_url, sizeof(cur_url), "%s", url_arg);
+    if (remote_name) {
+        const char *base = strrchr(cur_url, '/');
+        outname = (base && base[1]) ? base + 1 : "index.html";
+    }
+
+    for (attempt = 0; attempt <= retries; attempt++) {
+        int fetch_rc = -1;
+        free(body);
+        body = NULL;
+        len = 0;
+        status = 0;
+        for (redir = 0; redir < (follow ? 16 : 1); redir++) {
+            location[0] = 0;
+            if (strncmp(cur_url, "https://", 8) == 0) {
+                fetch_rc = lb_tls_http_get_ex(cur_url, &body, &len, extra, timeout_ms, &status, location,
+                                              sizeof(location));
+            } else if (strncmp(cur_url, "http://", 7) == 0) {
+                fetch_rc = lb_http_get_ex(cur_url, &body, &len, extra, timeout_ms, 0, &status, location,
+                                         sizeof(location));
+            } else {
+                free(extra);
+                free(body);
+                lb_puts_fd(ctx->fd_err, "curl: unsupported url\n");
+                return 1;
+            }
+            if (fetch_rc != 0) {
+                free(body);
+                body = NULL;
+                len = 0;
+                break;
+            }
+            if (follow && status >= 300 && status < 400 && location[0]) {
+                if (curl_join_url(cur_url, location, next_url, sizeof(next_url)) != 0) break;
+                free(body);
+                body = NULL;
+                len = 0;
+                snprintf(cur_url, sizeof(cur_url), "%s", next_url);
+                continue;
+            }
+            break;
+        }
+        if (fetch_rc == 0) break;
+        if (attempt < retries) lb_sleep_ms((unsigned)(200u << (attempt > 4 ? 4 : attempt)));
+    }
+    free(extra);
+    if (!body) {
+        lb_puts_fd(ctx->fd_err, "curl: request failed\n");
+        return 1;
+    }
+    if (fail_http && (status < 200 || status >= 300)) {
+        char line[64];
+        snprintf(line, sizeof(line), "curl: HTTP error %d\n", status);
+        lb_puts_fd(ctx->fd_err, line);
+        free(body);
+        return 22;
+    }
+    if (strcmp(outname, "-") == 0) {
+        if (lb_write_all(ctx->fd_out, body, len) != 0) rc = 1;
+        free(body);
+        return rc;
+    }
+    if (lb_path_resolve(ctx, outname, path, sizeof(path)) != 0) {
+        free(body);
+        return 1;
+    }
+    {
+        int fd = lb_open(path, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0666);
+        if (fd < 0) {
+            free(body);
+            return fail_cmd(ctx, "curl");
+        }
+        if (lb_write_all(fd, body, len) != 0) rc = 1;
+        lb_close(fd);
+    }
+    free(body);
+    return rc;
 }
 
 int lb_applet_nc(lb_ctx_t *ctx, int argc, char **argv) {

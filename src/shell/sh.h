@@ -101,7 +101,8 @@ typedef enum {
     ST_CASE,
     ST_UNTIL,
     ST_GROUP,
-    ST_SUBSH
+    ST_SUBSH,
+    ST_ARITH
 } lb_stmt_kind;
 
 typedef struct {
