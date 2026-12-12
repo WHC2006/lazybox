@@ -169,6 +169,8 @@ int lb_applet_chroot(lb_ctx_t *ctx, int argc, char **argv) {
     if (lb_chroot(path) != 0) return fail_cmd(ctx, "chroot");
     lb_chdir_path("/");
     snprintf(ctx->cwd, sizeof(ctx->cwd), "/");
+    lb_drive_cwd_clear(ctx);
+    lb_var_set(ctx, "PWD", ctx->cwd, 1);
     return run_after_root(ctx, argc, argv, 2);
 }
 
@@ -203,6 +205,8 @@ int lb_applet_switch_root(lb_ctx_t *ctx, int argc, char **argv) {
     if (lb_chroot(".") != 0) return fail_cmd(ctx, "switch_root");
     lb_chdir_path("/");
     snprintf(ctx->cwd, sizeof(ctx->cwd), "/");
+    lb_drive_cwd_clear(ctx);
+    lb_var_set(ctx, "PWD", ctx->cwd, 1);
     return run_after_root(ctx, argc, argv, 2);
 }
 

@@ -256,15 +256,31 @@ static int apply_redirs(lb_ctx_t *ctx, lb_cmd_t *cmd, stage_t *st) {
     return 0;
 }
 
+static int argv0_needs_resolve(const char *name) {
+    const char *p;
+    if (!name || !name[0]) return 0;
+    for (p = name; *p; p++) {
+        if (*p == '/' || *p == '\\') return 1;
+    }
+    if (((name[0] >= 'A' && name[0] <= 'Z') || (name[0] >= 'a' && name[0] <= 'z')) && name[1] == ':')
+        return 1;
+    return 0;
+}
+
 static int run_external(lb_ctx_t *ctx, stage_t *st) {
     lb_spawn_opts_t opt;
     lb_proc_t proc;
     int status = 127;
     const char **argv;
+    char resolved[LB_PATH_MAX];
     int i;
     argv = calloc((size_t)st->argc + 1, sizeof(char *));
     if (!argv) return 1;
     for (i = 0; i < st->argc; i++) argv[i] = st->argv[i];
+    if (st->argc > 0 && argv0_needs_resolve(st->argv[0])) {
+        if (lb_path_resolve(ctx, st->argv[0], resolved, sizeof(resolved)) == 0)
+            argv[0] = resolved;
+    }
     memset(&opt, 0, sizeof(opt));
     opt.argv = argv;
     opt.envp = (const char *const *)st->child_env;
@@ -461,8 +477,16 @@ int lb_exec_pipeline(lb_ctx_t *ctx, lb_pipeline_t *pl) {
     saved_var_t **saved;
     lb_var_t *pipe_snap = NULL;
     int pipe_snap_n = 0;
+    char *pipe_drives[26];
+    char pipe_cwd[LB_PATH_MAX];
+    int have_pipe_drives = 0;
+    memset(pipe_drives, 0, sizeof(pipe_drives));
     if (pl->ncmd <= 0) return 0;
-    if (pl->ncmd > 1) pipe_snap = copy_vars(ctx, &pipe_snap_n);
+    if (pl->ncmd > 1) {
+        pipe_snap = copy_vars(ctx, &pipe_snap_n);
+        snprintf(pipe_cwd, sizeof(pipe_cwd), "%s", ctx->cwd);
+        if (lb_drive_cwd_save(ctx, pipe_drives) == 0) have_pipe_drives = 1;
+    }
     stages = calloc((size_t)pl->ncmd, sizeof(stage_t));
     threads = calloc((size_t)pl->ncmd, sizeof(lb_thread_t *));
     assigns = calloc((size_t)pl->ncmd, sizeof(char **));
@@ -474,6 +498,8 @@ int lb_exec_pipeline(lb_ctx_t *ctx, lb_pipeline_t *pl) {
         free(assigns);
         free(nassign);
         free(saved);
+        if (pipe_snap) free_var_copy(pipe_snap, pipe_snap_n);
+        lb_drive_cwd_save_free(pipe_drives);
         return 1;
     }
     if (pl->ncmd > 1) {
@@ -580,6 +606,13 @@ done_alloc:
         ctx->vars = pipe_snap;
         ctx->var_n = pipe_snap_n;
         ctx->var_cap = pipe_snap_n > 0 ? pipe_snap_n : 1;
+    }
+    if (pl->ncmd > 1) {
+        snprintf(ctx->cwd, sizeof(ctx->cwd), "%s", pipe_cwd);
+        if (have_pipe_drives) lb_drive_cwd_restore(ctx, pipe_drives);
+        else lb_drive_cwd_save_free(pipe_drives);
+    } else {
+        lb_drive_cwd_save_free(pipe_drives);
     }
     return rc;
 }
@@ -744,7 +777,55 @@ typedef struct {
 
 static void bg_thread(void *arg) {
     bg_arg_t *b = arg;
-    *b->status = exec_stmt_now(b->ctx, b->st);
+    lb_ctx_t *ctx = b->ctx;
+    lb_var_t *saved_vars = ctx->vars;
+    int saved_n = ctx->var_n, saved_cap = ctx->var_cap;
+    char parent_cwd[LB_PATH_MAX];
+    char *parent_drives[26];
+    char *work_drives[26];
+    int copy_n = 0;
+    lb_var_t *copy;
+    int have_parent = 0, have_work = 0;
+    int saved_req = ctx->exit_requested;
+    int saved_code = ctx->exit_code;
+
+    memset(parent_drives, 0, sizeof(parent_drives));
+    memset(work_drives, 0, sizeof(work_drives));
+    snprintf(parent_cwd, sizeof(parent_cwd), "%s", ctx->cwd);
+
+    /* Parent snapshot first; only then install a working drive table. */
+    if (lb_drive_cwd_save(ctx, parent_drives) == 0) have_parent = 1;
+    if (have_parent && lb_drive_cwd_save(ctx, work_drives) == 0) {
+        lb_drive_cwd_restore(ctx, work_drives);
+        have_work = 1;
+    } else {
+        lb_drive_cwd_save_free(work_drives);
+    }
+
+    copy = copy_vars(ctx, &copy_n);
+    if (copy || copy_n == 0) {
+        ctx->vars = copy;
+        ctx->var_n = copy_n;
+        ctx->var_cap = copy_n > 0 ? copy_n : 1;
+    }
+    snprintf(ctx->cwd, sizeof(ctx->cwd), "%s", parent_cwd);
+    ctx->exit_requested = 0;
+
+    *b->status = exec_stmt_now(ctx, b->st);
+
+    if (ctx->vars != saved_vars) {
+        free_var_copy(ctx->vars, ctx->var_n);
+        ctx->vars = saved_vars;
+        ctx->var_n = saved_n;
+        ctx->var_cap = saved_cap;
+    }
+    snprintf(ctx->cwd, sizeof(ctx->cwd), "%s", parent_cwd);
+    if (have_parent) lb_drive_cwd_restore(ctx, parent_drives);
+    else (void)lb_drive_cwd_set(ctx, parent_cwd);
+    (void)have_work;
+    ctx->exit_requested = saved_req;
+    ctx->exit_code = saved_code;
+    free(b);
 }
 
 static int start_background(lb_ctx_t *ctx, lb_stmt_t *st) {
@@ -848,6 +929,7 @@ static int exec_stmt_now(lb_ctx_t *ctx, lb_stmt_t *st) {
         lb_var_t *saved_vars = ctx->vars;
         int saved_n = ctx->var_n, saved_cap = ctx->var_cap;
         char saved_cwd[LB_PATH_MAX];
+        char *saved_drives[26];
         char **saved_args = ctx->args;
         int saved_nargs = ctx->nargs;
         int copy_n = 0;
@@ -855,7 +937,10 @@ static int exec_stmt_now(lb_ctx_t *ctx, lb_stmt_t *st) {
         int saved_req = ctx->exit_requested;
         int saved_code = ctx->exit_code;
         int k;
+        int have_drives;
+        memset(saved_drives, 0, sizeof(saved_drives));
         snprintf(saved_cwd, sizeof(saved_cwd), "%s", ctx->cwd);
+        have_drives = lb_drive_cwd_save(ctx, saved_drives) == 0;
         ctx->vars = copy;
         ctx->var_n = copy_n;
         ctx->var_cap = copy_n > 0 ? copy_n : 1;
@@ -881,6 +966,11 @@ static int exec_stmt_now(lb_ctx_t *ctx, lb_stmt_t *st) {
         ctx->args = saved_args;
         ctx->nargs = saved_nargs;
         snprintf(ctx->cwd, sizeof(ctx->cwd), "%s", saved_cwd);
+        if (have_drives) lb_drive_cwd_restore(ctx, saved_drives);
+        else {
+            lb_drive_cwd_save_free(saved_drives);
+            (void)lb_drive_cwd_set(ctx, saved_cwd);
+        }
         ctx->exit_requested = saved_req;
         ctx->exit_code = saved_code;
         (void)saved_n;

@@ -79,10 +79,108 @@ static void slash_to_backslash(wchar_t *w) {
         if (*w == L'/') *w = L'\\';
 }
 
+static int is_drive_letter_w(wchar_t c) {
+    return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z');
+}
+
+/* Build Win32 long-path / UNC form when needed. Input path is UTF-8 with '/'. */
+static wchar_t *widen_with_long_prefix(const char *path) {
+    wchar_t *raw;
+    wchar_t *out;
+    size_t len;
+    int already_long = 0;
+    int device = 0;
+    int unc = 0;
+    int drive_abs = 0;
+    const size_t long_thresh = 240; /* near MAX_PATH; avoid early \\?\ */
+    if (!path || !path[0]) return NULL;
+
+    /* //?/C:/... or //?/UNC/... -> \\?\... (normalize UNC tag case) */
+    if (path[0] == '/' && path[1] == '/' && path[2] == '?' && path[3] == '/') {
+        char buf[LB_PATH_MAX + 8];
+        size_t i, o = 0;
+        if (strlen(path) + 1 > sizeof(buf)) return NULL;
+        buf[o++] = '\\';
+        buf[o++] = '\\';
+        buf[o++] = '?';
+        buf[o++] = '\\';
+        i = 4;
+        if ((path[i] == 'U' || path[i] == 'u') &&
+            (path[i + 1] == 'N' || path[i + 1] == 'n') &&
+            (path[i + 2] == 'C' || path[i + 2] == 'c') &&
+            (path[i + 3] == '/' || path[i + 3] == '\\')) {
+            buf[o++] = 'U';
+            buf[o++] = 'N';
+            buf[o++] = 'C';
+            buf[o++] = '\\';
+            i += 4;
+        }
+        for (; path[i] && o + 1 < sizeof(buf); i++)
+            buf[o++] = path[i] == '/' ? '\\' : path[i];
+        buf[o] = 0;
+        return utf8_to_wide(buf);
+    }
+
+    /* //./device — keep device namespace; never wrap as \\?\UNC\.\... */
+    if (path[0] == '/' && path[1] == '/' && path[2] == '.' && path[3] == '/') {
+        char buf[LB_PATH_MAX];
+        size_t i, o = 0;
+        if (strlen(path) + 1 > sizeof(buf)) return NULL;
+        buf[o++] = '\\';
+        buf[o++] = '\\';
+        buf[o++] = '.';
+        buf[o++] = '\\';
+        for (i = 4; path[i] && o + 1 < sizeof(buf); i++)
+            buf[o++] = path[i] == '/' ? '\\' : path[i];
+        buf[o] = 0;
+        return utf8_to_wide(buf);
+    }
+
+    raw = utf8_to_wide(path);
+    if (!raw) return NULL;
+    slash_to_backslash(raw);
+    len = wcslen(raw);
+    if (len >= 4 && raw[0] == L'\\' && raw[1] == L'\\' && raw[2] == L'?' && raw[3] == L'\\')
+        already_long = 1;
+    if (len >= 4 && raw[0] == L'\\' && raw[1] == L'\\' && raw[2] == L'.' && raw[3] == L'\\')
+        device = 1;
+    if (len >= 2 && raw[0] == L'\\' && raw[1] == L'\\' && !already_long && !device) unc = 1;
+    if (len >= 3 && is_drive_letter_w(raw[0]) && raw[1] == L':' && (raw[2] == L'\\' || raw[2] == 0))
+        drive_abs = 1;
+
+    if (already_long || device) return raw;
+
+    if (unc && len >= long_thresh) {
+        /* \\server\share -> \\?\UNC\server\share only when near/over MAX_PATH */
+        out = malloc((len + 8 + 1) * sizeof(wchar_t));
+        if (!out) {
+            free(raw);
+            return NULL;
+        }
+        wcscpy(out, L"\\\\?\\UNC\\");
+        wcscat(out, raw + 2);
+        free(raw);
+        return out;
+    }
+
+    if (drive_abs && len >= long_thresh) {
+        out = malloc((len + 4 + 1) * sizeof(wchar_t));
+        if (!out) {
+            free(raw);
+            return NULL;
+        }
+        wcscpy(out, L"\\\\?\\");
+        wcscat(out, raw);
+        free(raw);
+        return out;
+    }
+
+    return raw;
+}
+
 static int wide_path(const char *path, wchar_t **out) {
-    wchar_t *w = utf8_to_wide(path);
+    wchar_t *w = widen_with_long_prefix(path);
     if (!w) return -1;
-    slash_to_backslash(w);
     *out = w;
     return 0;
 }
@@ -437,16 +535,63 @@ static int try_exe(const char *base, char *out, size_t n) {
     return -1;
 }
 
+static int is_drive_letter_c(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+static int is_path_sep_c(char c) {
+    return c == '/' || c == '\\';
+}
+
+/* Join dir+name with a single '/', slashify; do not double separators. */
+static int join_under(const char *dir, const char *name, char *out, size_t n) {
+    size_t dl, nl, o = 0, i;
+    if (!name || !out || n == 0) return -1;
+    dl = dir ? strlen(dir) : 0;
+    nl = strlen(name);
+    if (dl + nl + 2 > n) return -1;
+    if (dl) {
+        memcpy(out, dir, dl);
+        o = dl;
+        while (o > 1 && is_path_sep_c(out[o - 1])) {
+            if (o == 3 && out[1] == ':') break; /* keep X:/ */
+            o--;
+        }
+        if (o == 0 || !is_path_sep_c(out[o - 1])) out[o++] = '/';
+    }
+    memcpy(out + o, name, nl + 1);
+    for (i = 0; out[i]; i++) {
+        if (out[i] == '\\') out[i] = '/';
+    }
+    return 0;
+}
+
 static int find_exec(const char *name, const char *const *envp, const char *cwd, char *out, size_t n) {
     const char *path = NULL;
     int i;
-    if (has_slash(name)) {
+    char cand[LB_PATH_MAX];
+    if (has_slash(name) ||
+        (is_drive_letter_c(name[0]) && name[1] == ':')) {
         char tmp[LB_PATH_MAX];
-        if (name[0] == '/' || name[0] == '\\' ||
-            (((name[0] >= 'A' && name[0] <= 'Z') || (name[0] >= 'a' && name[0] <= 'z')) && name[1] == ':')) {
+        int abs = (name[0] == '/' || name[0] == '\\' ||
+                   (is_drive_letter_c(name[0]) && name[1] == ':' &&
+                    (name[2] == '/' || name[2] == '\\' || name[2] == 0)));
+        int drive_rel = (is_drive_letter_c(name[0]) && name[1] == ':' && name[2] &&
+                         name[2] != '/' && name[2] != '\\');
+        if (abs) {
             snprintf(tmp, sizeof(tmp), "%s", name);
-        } else {
-            snprintf(tmp, sizeof(tmp), "%s/%s", cwd ? cwd : ".", name);
+        } else if (drive_rel && cwd && is_drive_letter_c(cwd[0]) && cwd[1] == ':' &&
+                   ((name[0] | 32) == (cwd[0] | 32))) {
+            /* Same-drive D:foo → join under logical cwd. */
+            if (join_under(cwd, name + 2, tmp, sizeof(tmp)) != 0) return -1;
+        } else if (drive_rel) {
+            /* Other drive or no cwd: leave as D:foo for Win32 process drive cwd. */
+            snprintf(tmp, sizeof(tmp), "%s", name);
+        } else if (join_under(cwd ? cwd : ".", name, tmp, sizeof(tmp)) != 0) {
+            return -1;
+        }
+        for (i = 0; tmp[i]; i++) {
+            if (tmp[i] == '\\') tmp[i] = '/';
         }
         return try_exe(tmp, out, n);
     }
@@ -459,30 +604,26 @@ static int find_exec(const char *name, const char *const *envp, const char *cwd,
         }
     }
     if (!path) {
-        /* Fall back to the process PATH via a snapshot lookup done by the caller.
-         * Search the current directory first, then PATH from the process. */
         wchar_t buf[32768];
         DWORD got = GetEnvironmentVariableW(L"PATH", buf, 32768);
         if (got > 0 && got < 32768) {
             char *u = wide_to_utf8(buf);
             if (u) {
                 const char *p = u;
-                char cand[LB_PATH_MAX];
-                if (cwd) {
-                    snprintf(cand, sizeof(cand), "%s/%s", cwd, name);
-                    if (try_exe(cand, out, n) == 0) {
-                        free(u);
-                        return 0;
-                    }
+                if (cwd && join_under(cwd, name, cand, sizeof(cand)) == 0 &&
+                    try_exe(cand, out, n) == 0) {
+                    free(u);
+                    return 0;
                 }
                 while (*p) {
                     const char *sep = strchr(p, ';');
                     size_t len = sep ? (size_t)(sep - p) : strlen(p);
-                    if (len > 0 && len + 1 + strlen(name) + 5 < sizeof(cand)) {
-                        memcpy(cand, p, len);
-                        cand[len] = '/';
-                        strcpy(cand + len + 1, name);
-                        if (try_exe(cand, out, n) == 0) {
+                    char base[LB_PATH_MAX];
+                    if (len > 0 && len < sizeof(base)) {
+                        memcpy(base, p, len);
+                        base[len] = 0;
+                        if (join_under(base, name, cand, sizeof(cand)) == 0 &&
+                            try_exe(cand, out, n) == 0) {
                             free(u);
                             return 0;
                         }
@@ -497,19 +638,17 @@ static int find_exec(const char *name, const char *const *envp, const char *cwd,
     }
     {
         const char *p = path;
-        char cand[LB_PATH_MAX];
-        if (cwd) {
-            snprintf(cand, sizeof(cand), "%s/%s", cwd, name);
-            if (try_exe(cand, out, n) == 0) return 0;
-        }
+        if (cwd && join_under(cwd, name, cand, sizeof(cand)) == 0 && try_exe(cand, out, n) == 0)
+            return 0;
         while (*p) {
             const char *sep = strchr(p, ';');
             size_t len = sep ? (size_t)(sep - p) : strlen(p);
-            if (len > 0 && len + 1 + strlen(name) + 5 < sizeof(cand)) {
-                memcpy(cand, p, len);
-                cand[len] = '/';
-                strcpy(cand + len + 1, name);
-                if (try_exe(cand, out, n) == 0) return 0;
+            char base[LB_PATH_MAX];
+            if (len > 0 && len < sizeof(base)) {
+                memcpy(base, p, len);
+                base[len] = 0;
+                if (join_under(base, name, cand, sizeof(cand)) == 0 && try_exe(cand, out, n) == 0)
+                    return 0;
             }
             if (!sep) break;
             p = sep + 1;
@@ -648,12 +787,8 @@ int lb_spawn(const lb_spawn_opts_t *opts, lb_proc_t *out_proc) {
     si.hStdOutput = hout;
     si.hStdError = herr;
     wcmd = utf8_to_wide(cmdline);
-    wexe = utf8_to_wide(exe);
-    if (wexe) slash_to_backslash(wexe);
-    if (opts->cwd) {
-        wcwd = utf8_to_wide(opts->cwd);
-        if (wcwd) slash_to_backslash(wcwd);
-    }
+    wexe = widen_with_long_prefix(exe);
+    if (opts->cwd) wcwd = widen_with_long_prefix(opts->cwd);
     if (opts->envp) wenv = build_env_block(opts->envp);
     EnterCriticalSection(&spawn_cs);
     ok = CreateProcessW(wexe, wcmd, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,

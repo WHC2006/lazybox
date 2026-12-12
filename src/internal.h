@@ -28,6 +28,7 @@ typedef struct {
 
 typedef struct {
     char cwd[LB_PATH_MAX];
+    char *drive_cwd[26]; /* per-drive logical cwd; Windows multi-root */
     lb_var_t *vars;
     int var_n;
     int var_cap;
@@ -109,6 +110,13 @@ const char *lb_applet_name(int index);
 int lb_path_resolve(const lb_ctx_t *ctx, const char *in, char *out, size_t n);
 int lb_path_join(const char *dir, const char *name, char *out, size_t n);
 int lb_path_normalize(const char *in, char *out, size_t n);
+int lb_drive_cwd_set(lb_ctx_t *ctx, const char *path);
+void lb_drive_cwd_clear(lb_ctx_t *ctx);
+int lb_drive_cwd_save(const lb_ctx_t *ctx, char *slots[26]);
+void lb_drive_cwd_restore(lb_ctx_t *ctx, char *slots[26]);
+void lb_drive_cwd_save_free(char *slots[26]);
+int lb_ctx_set_cwd(lb_ctx_t *ctx, const char *path);
+int lb_ctx_set_cwd_abs(lb_ctx_t *ctx, const char *abs);
 int lb_ctx_env_get(const lb_ctx_t *ctx, const char *key, const char **val);
 
 int lb_var_set(lb_ctx_t *ctx, const char *name, const char *value, int export_mode);

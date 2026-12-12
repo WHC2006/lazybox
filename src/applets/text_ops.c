@@ -2601,13 +2601,23 @@ int lb_applet_tee(lb_ctx_t *ctx, int argc, char **argv) {
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-a") == 0) { append = 1; continue; }
         if (nf >= (int)(sizeof(fds) / sizeof(fds[0]))) break;
-        fds[nf] = lb_open(argv[i], LB_O_WRONLY | LB_O_CREAT | (append ? LB_O_APPEND : LB_O_TRUNC), 0666);
-        if (fds[nf] < 0) {
-            lb_puts_fd(ctx->fd_err, "tee: cannot open ");
-            lb_puts_fd(ctx->fd_err, argv[i]);
-            lb_puts_fd(ctx->fd_err, "\n");
-            rc = 1;
-            continue;
+        {
+            char path[LB_PATH_MAX];
+            if (lb_path_resolve(ctx, argv[i], path, sizeof(path)) != 0) {
+                lb_puts_fd(ctx->fd_err, "tee: cannot open ");
+                lb_puts_fd(ctx->fd_err, argv[i]);
+                lb_puts_fd(ctx->fd_err, "\n");
+                rc = 1;
+                continue;
+            }
+            fds[nf] = lb_open(path, LB_O_WRONLY | LB_O_CREAT | (append ? LB_O_APPEND : LB_O_TRUNC), 0666);
+            if (fds[nf] < 0) {
+                lb_puts_fd(ctx->fd_err, "tee: cannot open ");
+                lb_puts_fd(ctx->fd_err, argv[i]);
+                lb_puts_fd(ctx->fd_err, "\n");
+                rc = 1;
+                continue;
+            }
         }
         nf++;
     }

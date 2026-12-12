@@ -58,7 +58,7 @@ TRE = vendor/tre-regex/regcomp.c vendor/tre-regex/regexec.c \
 HOST_SRC = $(CORE) src/pal/pal_posix.c $(TRE)
 WIN_SRC = $(CORE) src/pal/pal_win32.c $(TRE)
 
-.PHONY: all windows android clean check core shell basic full check-profiles
+.PHONY: all windows android clean check check-windows core shell basic full check-profiles
 
 ANDROID_AR ?= $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
 
@@ -122,6 +122,7 @@ check:
 	sh tests/embed.sh ./lazybox
 	sh tests/shell.sh ./lazybox
 	sh tests/shellbound.sh ./lazybox
+	sh tests/path.sh ./lazybox
 	sh tests/sys.sh ./lazybox
 	sh tests/sysshell.sh ./lazybox
 	sh tests/admin.sh ./lazybox
@@ -136,6 +137,12 @@ check:
 	sh tests/consolehw.sh ./lazybox
 	sh tests/opts.sh ./lazybox
 	sh tests/align.sh ./lazybox
+
+check-windows: windows
+	LB_RUN=wine sh tests/path.sh ./lazybox.exe
+	LB_RUN=wine sh tests/winpath.sh ./lazybox.exe
+	LB_RUN=wine sh tests/shell.sh ./lazybox.exe
+	LB_RUN=wine sh tests/small.sh ./lazybox.exe
 
 check-profiles:
 	$(MAKE) PROFILE=core lazybox

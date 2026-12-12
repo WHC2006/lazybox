@@ -17,13 +17,13 @@ lb_shell_t *lb_shell_new(const lb_shell_opts_t *opts) {
     lb_pal_init();
     sh = calloc(1, sizeof(*sh));
     if (!sh) return NULL;
-    if (opts && opts->cwd && opts->cwd[0]) {
-        snprintf(sh->ctx.cwd, sizeof(sh->ctx.cwd), "%s", opts->cwd);
-    } else if (lb_getcwd(sh->ctx.cwd, sizeof(sh->ctx.cwd)) != 0) {
+    if (lb_getcwd(sh->ctx.cwd, sizeof(sh->ctx.cwd)) != 0) {
         free(sh);
         return NULL;
     }
+    (void)lb_drive_cwd_set(&sh->ctx, sh->ctx.cwd);
     if (env_load(&sh->ctx) != 0) {
+        lb_drive_cwd_clear(&sh->ctx);
         free(sh);
         return NULL;
     }
@@ -34,6 +34,15 @@ lb_shell_t *lb_shell_new(const lb_shell_opts_t *opts) {
         const char *v = NULL;
         if (lb_ctx_env_get(&sh->ctx, "IFS", &v) != 0) lb_var_set(&sh->ctx, "IFS", " \t\n", 0);
         if (lb_ctx_env_get(&sh->ctx, "OPTIND", &v) != 0) lb_var_set(&sh->ctx, "OPTIND", "1", 0);
+        lb_var_set(&sh->ctx, "PWD", sh->ctx.cwd, 1);
+    }
+    if (opts && opts->cwd && opts->cwd[0]) {
+        if (lb_ctx_set_cwd(&sh->ctx, opts->cwd) != 0) {
+            lb_vars_free(&sh->ctx);
+            lb_drive_cwd_clear(&sh->ctx);
+            free(sh);
+            return NULL;
+        }
     }
     return sh;
 }
@@ -45,6 +54,7 @@ void lb_shell_free(lb_shell_t *sh) {
     lb_jobs_free(&sh->ctx);
     lb_alias_free(&sh->ctx);
     lb_pos_clear(&sh->ctx);
+    lb_drive_cwd_clear(&sh->ctx);
     free(sh->ctx.arg0);
     free(sh->ctx.trap_exit);
     free(sh->ctx.trap_int);
@@ -529,20 +539,7 @@ int lb_shell_capture(lb_shell_t *sh, const char *cmd, const char *cwd, size_t ma
     memset(out, 0, sizeof(*out));
     if (max_out == 0) max_out = 512 * 1024;
     if (cwd && cwd[0]) {
-        char resolved[LB_PATH_MAX];
-        if (cwd[0] == '/' || cwd[0] == '\\' ||
-            (((cwd[0] >= 'A' && cwd[0] <= 'Z') || (cwd[0] >= 'a' && cwd[0] <= 'z')) && cwd[1] == ':')) {
-            if (lb_path_normalize(cwd, resolved, sizeof(resolved)) == 0)
-                snprintf(sh->ctx.cwd, sizeof(sh->ctx.cwd), "%s", resolved);
-            else
-                snprintf(sh->ctx.cwd, sizeof(sh->ctx.cwd), "%s", cwd);
-        } else if (lb_path_resolve(&sh->ctx, cwd, resolved, sizeof(resolved)) == 0) {
-            char norm[LB_PATH_MAX];
-            if (lb_path_normalize(resolved, norm, sizeof(norm)) == 0)
-                snprintf(sh->ctx.cwd, sizeof(sh->ctx.cwd), "%s", norm);
-            else
-                snprintf(sh->ctx.cwd, sizeof(sh->ctx.cwd), "%s", resolved);
-        }
+        if (lb_ctx_set_cwd(&sh->ctx, cwd) != 0) return -1;
     }
     if (lb_pipe(pin) != 0 || lb_pipe(pout) != 0) return -1;
     lb_close(pin[1]);

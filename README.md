@@ -166,4 +166,4 @@ Public headers are [include/lazybox.h](include/lazybox.h) and [include/lb_pal.h]
 - `lb_applet_run` runs one registered applet.
 - `lb_shell_free` releases the shell.
 
-Paths at the platform boundary are UTF-8 and use `/`. Applets return a status code and write through the descriptors bound to the current shell context. Library initialization does not change the host standard streams. The standalone program sets binary standard streams itself.
+Paths at the platform boundary are UTF-8 and use `/`. On Windows, the path layer keeps drive roots (`D:/`), UNC/`\\?\` prefixes, binds root-absolute paths like `/tmp` to the current logical drive, and tracks per-drive cwd for `D:foo` forms. Applets return a status code and write through the descriptors bound to the current shell context. Library initialization does not change the host standard streams. The standalone program sets binary standard streams itself.

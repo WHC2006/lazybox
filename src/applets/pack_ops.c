@@ -89,6 +89,16 @@ static int has_dotdot(const char *name) {
     return 0;
 }
 
+/* Reject members that would escape the extract directory (align with tar_safe_name). */
+static int pack_safe_name(const char *name) {
+    if (!name || !name[0]) return 0;
+    if (name[0] == '/' || name[0] == '\\') return 0;
+    if (name[1] == ':' && ((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z')))
+        return 0;
+    if (name[0] == '/' && name[1] == '/') return 0;
+    return !has_dotdot(name);
+}
+
 static void mkdir_parents(const char *path) {
     char tmp[LB_PATH_MAX];
     size_t i;
@@ -807,7 +817,7 @@ int lb_applet_unzip(lb_ctx_t *ctx, int argc, char **argv) {
         }
         memcpy(name, data + off + 30, namelen);
         name[namelen] = 0;
-        if (has_dotdot(name)) {
+        if (!pack_safe_name(name)) {
             rc = 1;
             off += 30 + namelen + extralen + comp;
             continue;
@@ -948,7 +958,7 @@ int lb_applet_ar(lb_ctx_t *ctx, int argc, char **argv) {
                 lb_puts_fd(ctx->fd_out, name);
                 lb_puts_fd(ctx->fd_out, "\n");
             } else if (strchr(op, 'x')) {
-                if (!has_dotdot(name)) write_path(ctx, name, data + off + 60, (size_t)sz);
+                if (pack_safe_name(name)) write_path(ctx, name, data + off + 60, (size_t)sz);
             }
             off += 60 + (size_t)sz;
             if (sz & 1) off++;
@@ -1032,7 +1042,7 @@ static int cpio_extract_mem(lb_ctx_t *ctx, const unsigned char *data, size_t n, 
         if (list_only) {
             lb_puts_fd(ctx->fd_out, name);
             lb_puts_fd(ctx->fd_out, "\n");
-        } else if (!has_dotdot(name) && lb_path_resolve(ctx, name, path, sizeof(path)) == 0) {
+        } else if (pack_safe_name(name) && lb_path_resolve(ctx, name, path, sizeof(path)) == 0) {
             mkdir_parents(path);
             if ((mode & 0170000) == 0040000) lb_mkdir(path);
             else {
@@ -1102,7 +1112,7 @@ static int tar_process(lb_ctx_t *ctx, const unsigned char *data, size_t n, const
         if (list_only) {
             lb_puts_fd(ctx->fd_out, name);
             lb_puts_fd(ctx->fd_out, "\n");
-        } else if (!has_dotdot(name)) {
+        } else if (pack_safe_name(name)) {
             char rel[LB_PATH_MAX];
             char path[LB_PATH_MAX];
             if (dest && dest[0]) snprintf(rel, sizeof(rel), "%s/%s", dest, name);

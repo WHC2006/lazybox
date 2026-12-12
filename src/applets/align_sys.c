@@ -179,9 +179,7 @@ int lb_applet_make(lb_ctx_t *ctx, int argc, char **argv) {
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-f") == 0 && i + 1 < argc) file = argv[++i];
         else if (strcmp(argv[i], "-C") == 0 && i + 1 < argc) {
-            char path[LB_PATH_MAX];
-            if (lb_path_resolve(ctx, argv[++i], path, sizeof(path)) == 0)
-                snprintf(ctx->cwd, sizeof(ctx->cwd), "%s", path);
+            if (lb_ctx_set_cwd(ctx, argv[++i]) != 0) return 1;
         } else if (strcmp(argv[i], "-n") == 0) dry = 1;
         else if (strcmp(argv[i], "-s") == 0) silent = 1;
         else if (strcmp(argv[i], "-i") == 0) ign = 1;

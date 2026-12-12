@@ -12,6 +12,7 @@ int lb_applet_run(const char *name, int argc, char **argv, int fd_in, int fd_out
     if (!ap) return 127;
     memset(&ctx, 0, sizeof(ctx));
     if (lb_getcwd(ctx.cwd, sizeof(ctx.cwd)) != 0) return 1;
+    (void)lb_drive_cwd_set(&ctx, ctx.cwd);
     ctx.vars_pending = 1;
     ctx.fd_in = fd_in;
     ctx.fd_out = fd_out;
@@ -19,6 +20,7 @@ int lb_applet_run(const char *name, int argc, char **argv, int fd_in, int fd_out
     {
         int rc = ap->fn(&ctx, argc, argv);
         lb_vars_free(&ctx);
+        lb_drive_cwd_clear(&ctx);
         return rc;
     }
 }

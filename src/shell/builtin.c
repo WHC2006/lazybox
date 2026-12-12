@@ -42,8 +42,7 @@ static int bi_cd(lb_ctx_t *ctx, int argc, char **argv) {
         return 1;
     }
     lb_var_set(ctx, "OLDPWD", ctx->cwd, 1);
-    snprintf(ctx->cwd, sizeof(ctx->cwd), "%s", norm);
-    lb_var_set(ctx, "PWD", ctx->cwd, 1);
+    if (lb_ctx_set_cwd(ctx, norm) != 0) return 1;
     if (argc >= 2 && strcmp(argv[1], "-") == 0) {
         lb_puts_fd(ctx->fd_out, ctx->cwd);
         lb_puts_fd(ctx->fd_out, "\n");
