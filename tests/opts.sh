@@ -100,6 +100,56 @@ echo "$out" | grep -q two || fail "xargs two [$out]"
 out=$($run "$bin" basename path/file.txt .txt | trim)
 [ "$out" = "file" ] || fail "basename [$out]"
 
+# Phase 3: getent / tar / find / sed / awk / pipefail / iptables
+mkdir -p etc
+printf 'root:x:0:0:root:/root:/bin/sh\n' > etc/passwd
+printf 'root:x:0:\n' > etc/group
+printf '127.0.0.1 localhost\n' > etc/hosts
+out=$($run "$bin" getent passwd root | trim)
+echo "$out" | grep -q '^root:' || fail "getent passwd [$out]"
+out=$($run "$bin" getent hosts localhost | trim)
+echo "$out" | grep -q localhost || fail "getent hosts [$out]"
+
+mkdir -p tree/keep tree/skip
+printf 'keep\n' > tree/keep/a.txt
+printf 'skip\n' > tree/skip/b.txt
+$run "$bin" tar -cf tree.tar --exclude='skip' tree || fail "tar exclude create"
+out=$($run "$bin" tar -tf tree.tar | trim)
+echo "$out" | grep -q 'tree/keep' || fail "tar exclude keep [$out]"
+echo "$out" | grep -q 'skip' && fail "tar exclude leaked [$out]" || true
+printf 'tree/keep/a.txt\n' > namelist
+$run "$bin" tar -cf listed.tar -T namelist || fail "tar -T create"
+out=$($run "$bin" tar -tf listed.tar | trim)
+echo "$out" | grep -q 'tree/keep/a.txt' || fail "tar -T list [$out]"
+mkdir -p stripin/dir
+printf 'x\n' > stripin/dir/file.txt
+$run "$bin" tar -cf strip.tar -C stripin dir || fail "tar strip create"
+mkdir stripout
+$run "$bin" tar -xf strip.tar -C stripout --strip-components=1 || fail "tar strip extract"
+[ -f stripout/file.txt ] || fail "tar strip missing"
+
+out=$($run "$bin" find . -user "$(id -u)" -name 'afile' | trim)
+echo "$out" | grep -q afile || fail "find -user [$out]"
+out=$($run "$bin" find . -xdev -name 'visible' | trim)
+echo "$out" | grep -q visible || fail "find -xdev [$out]"
+
+out=$(printf 'a\nb\nc\n' | $run "$bin" sed -n 'N;P;D' | trim)
+echo "$out" | grep -q a || fail "sed NPD a [$out]"
+echo "$out" | grep -q b || fail "sed NPD b [$out]"
+
+out=$($run "$bin" awk 'BEGIN { print ENVIRON["PATH"] }' | trim)
+[ -n "$out" ] || fail "awk ENVIRON empty"
+
+out=$($run "$bin" sh -c 'set -o pipefail; false | true; echo $?' | trim)
+[ "$out" != "0" ] || fail "pipefail should fail [$out]"
+out=$($run "$bin" sh -c 'set +o pipefail; false | true; echo $?' | trim)
+[ "$out" = "0" ] || fail "pipefail off [$out]"
+
+$run "$bin" iptables -F || fail "iptables -F"
+$run "$bin" iptables -A INPUT -j ACCEPT || fail "iptables -A"
+out=$($run "$bin" iptables -L INPUT | trim)
+echo "$out" | grep -q INPUT || fail "iptables -L [$out]"
+
 if [ -n "$run" ]; then
     out=$($run "$bin" ls -A | trim)
     echo "$out" | grep -q .hidden || fail "wine ls -A [$out]"

@@ -842,6 +842,7 @@ static int name_match(const char *pat, const char *name) {
 enum {
     FP_NAME, FP_INAME, FP_PATH, FP_TYPE, FP_EMPTY, FP_MINDEPTH, FP_MAXDEPTH,
     FP_REGEX, FP_MTIME, FP_MMIN, FP_SIZE, FP_NEWER, FP_PERM,
+    FP_USER, FP_GROUP, FP_XDEV,
     FP_PRUNE, FP_DELETE, FP_LS, FP_PRINT, FP_PRINT0, FP_EXEC,
     FP_AND, FP_OR, FP_NOT, FP_LP, FP_RP
 };
@@ -881,6 +882,9 @@ typedef struct {
     lb_stat_t st;
     int walk_depth;
     lb_ctx_t *ctx;
+    int xdev;
+    int64_t root_dev;
+    int have_root_dev;
 } find_opt_t;
 
 static int find_empty(const char *real, const lb_stat_t *st) {
@@ -976,6 +980,9 @@ static int find_pred(find_opt_t *opt, find_tok_t *t) {
         return find_cmp_num(blocks, t->n, t->cmp);
     }
     case FP_NEWER: return opt->st.mtime > t->ref_mtime;
+    case FP_USER: return opt->st.uid == (int)t->n;
+    case FP_GROUP: return opt->st.gid == (int)t->n;
+    case FP_XDEV: return 1;
     case FP_PERM: {
         unsigned mode = opt->st.mode & 07777;
         unsigned want = (unsigned)t->n;
@@ -1083,6 +1090,10 @@ static int find_walk(lb_ctx_t *ctx, const char *real, const char *shown, find_op
     const char *base = base_name(shown);
     int match = 1;
     if (lb_lstat(real, &st) != 0) return 1;
+    if (!opt->have_root_dev) {
+        opt->root_dev = st.dev;
+        opt->have_root_dev = 1;
+    }
     if (opt->ntok > 0) {
         int ip = 0;
         opt->ctx = ctx;
@@ -1104,9 +1115,11 @@ static int find_walk(lb_ctx_t *ctx, const char *real, const char *shown, find_op
             while (lb_readdir(dir, &ent) == 1) {
                 char child_real[LB_PATH_MAX];
                 char child_shown[LB_PATH_MAX];
+                lb_stat_t cst;
                 if (lb_path_join(real, ent.name, child_real, sizeof(child_real)) != 0) continue;
                 if (snprintf(child_shown, sizeof(child_shown), "%s/%s", shown, ent.name) >= (int)sizeof(child_shown))
                     continue;
+                if (opt->xdev && lb_lstat(child_real, &cst) == 0 && cst.dev != opt->root_dev) continue;
                 find_walk(ctx, child_real, child_shown, opt, depth + 1);
             }
             lb_closedir(dir);
@@ -1159,9 +1172,11 @@ static int find_walk(lb_ctx_t *ctx, const char *real, const char *shown, find_op
         while (lb_readdir(dir, &ent) == 1) {
             char child_real[LB_PATH_MAX];
             char child_shown[LB_PATH_MAX];
+            lb_stat_t cst;
             if (lb_path_join(real, ent.name, child_real, sizeof(child_real)) != 0) continue;
             if (snprintf(child_shown, sizeof(child_shown), "%s/%s", shown, ent.name) >= (int)sizeof(child_shown))
                 continue;
+            if (opt->xdev && lb_lstat(child_real, &cst) == 0 && cst.dev != opt->root_dev) continue;
             find_walk(ctx, child_real, child_shown, opt, depth + 1);
         }
         lb_closedir(dir);
@@ -1278,6 +1293,39 @@ int lb_applet_find(lb_ctx_t *ctx, int argc, char **argv) {
         }
         if (strcmp(argv[i], "-empty") == 0) {
             tok.kind = FP_EMPTY;
+            find_push(&opt, tok);
+            i++;
+            continue;
+        }
+        if (strcmp(argv[i], "-xdev") == 0) {
+            tok.kind = FP_XDEV;
+            opt.xdev = 1;
+            find_push(&opt, tok);
+            i++;
+            continue;
+        }
+        if (strcmp(argv[i], "-user") == 0 && i + 1 < argc) {
+            int uid = 0, gid = 0;
+            tok.kind = FP_USER;
+            if (lb_lookup_user(argv[++i], &uid, &gid) != 0) {
+                lb_puts_fd(ctx->fd_err, "find: unknown user\n");
+                free(opt.tok);
+                return 1;
+            }
+            tok.n = uid;
+            find_push(&opt, tok);
+            i++;
+            continue;
+        }
+        if (strcmp(argv[i], "-group") == 0 && i + 1 < argc) {
+            int gid = 0;
+            tok.kind = FP_GROUP;
+            if (lb_lookup_group(argv[++i], &gid) != 0) {
+                lb_puts_fd(ctx->fd_err, "find: unknown group\n");
+                free(opt.tok);
+                return 1;
+            }
+            tok.n = gid;
             find_push(&opt, tok);
             i++;
             continue;

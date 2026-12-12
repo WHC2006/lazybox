@@ -239,6 +239,140 @@ int lb_applet_iptunnel(lb_ctx_t *ctx, int argc, char **argv) {
     return 0;
 }
 
+/* Minimal in-process iptables filter table for scripts that only need -L/-F/-A/-P. */
+typedef struct {
+    char chain[32];
+    char rule[256];
+} ipt_rule_t;
+
+static ipt_rule_t ipt_rules[128];
+static int ipt_nrules;
+static char ipt_policy_input[16] = "ACCEPT";
+static char ipt_policy_forward[16] = "ACCEPT";
+static char ipt_policy_output[16] = "ACCEPT";
+
+static const char *ipt_policy_of(const char *chain) {
+    if (strcmp(chain, "INPUT") == 0) return ipt_policy_input;
+    if (strcmp(chain, "FORWARD") == 0) return ipt_policy_forward;
+    if (strcmp(chain, "OUTPUT") == 0) return ipt_policy_output;
+    return "ACCEPT";
+}
+
+static void ipt_set_policy(const char *chain, const char *pol) {
+    if (strcmp(chain, "INPUT") == 0) snprintf(ipt_policy_input, sizeof(ipt_policy_input), "%s", pol);
+    else if (strcmp(chain, "FORWARD") == 0) snprintf(ipt_policy_forward, sizeof(ipt_policy_forward), "%s", pol);
+    else if (strcmp(chain, "OUTPUT") == 0) snprintf(ipt_policy_output, sizeof(ipt_policy_output), "%s", pol);
+}
+
+static void ipt_flush(const char *chain) {
+    int i, w = 0;
+    for (i = 0; i < ipt_nrules; i++) {
+        if (chain && chain[0] && strcmp(ipt_rules[i].chain, chain) != 0) {
+            if (w != i) ipt_rules[w] = ipt_rules[i];
+            w++;
+        }
+    }
+    ipt_nrules = chain && chain[0] ? w : 0;
+}
+
+static int ipt_append(const char *chain, int argc, char **argv, int start) {
+    char rule[256];
+    size_t n = 0;
+    int i;
+    rule[0] = 0;
+    for (i = start; i < argc; i++) {
+        size_t l = strlen(argv[i]);
+        if (n + l + 2 >= sizeof(rule)) break;
+        if (n) rule[n++] = ' ';
+        memcpy(rule + n, argv[i], l);
+        n += l;
+        rule[n] = 0;
+    }
+    if (ipt_nrules >= (int)(sizeof(ipt_rules) / sizeof(ipt_rules[0]))) return 1;
+    snprintf(ipt_rules[ipt_nrules].chain, sizeof(ipt_rules[ipt_nrules].chain), "%s", chain);
+    snprintf(ipt_rules[ipt_nrules].rule, sizeof(ipt_rules[ipt_nrules].rule), "%s", rule);
+    ipt_nrules++;
+    return 0;
+}
+
+static void ipt_list(lb_ctx_t *ctx, const char *chain) {
+    const char *chains[] = {"INPUT", "FORWARD", "OUTPUT"};
+    int c, i;
+    for (c = 0; c < 3; c++) {
+        char line[320];
+        if (chain && chain[0] && strcmp(chains[c], chain) != 0) continue;
+        snprintf(line, sizeof(line), "Chain %s (policy %s)\n", chains[c], ipt_policy_of(chains[c]));
+        lb_puts_fd(ctx->fd_out, line);
+        lb_puts_fd(ctx->fd_out, "target     prot opt source               destination\n");
+        for (i = 0; i < ipt_nrules; i++) {
+            if (strcmp(ipt_rules[i].chain, chains[c]) != 0) continue;
+            snprintf(line, sizeof(line), "%s\n", ipt_rules[i].rule);
+            lb_puts_fd(ctx->fd_out, line);
+        }
+        lb_puts_fd(ctx->fd_out, "\n");
+    }
+}
+
+int lb_applet_iptables(lb_ctx_t *ctx, int argc, char **argv) {
+    const char *table = "filter";
+    int i = 1;
+    while (i < argc) {
+        if ((strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--table") == 0) && i + 1 < argc) {
+            table = argv[++i];
+            i++;
+            continue;
+        }
+        if (strcmp(argv[i], "-L") == 0 || strcmp(argv[i], "--list") == 0) {
+            const char *chain = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : "";
+            (void)table;
+            ipt_list(ctx, chain);
+            return 0;
+        }
+        if (strcmp(argv[i], "-F") == 0 || strcmp(argv[i], "--flush") == 0) {
+            const char *chain = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : "";
+            ipt_flush(chain);
+            return 0;
+        }
+        if (strcmp(argv[i], "-P") == 0 || strcmp(argv[i], "--policy") == 0) {
+            if (i + 2 >= argc) return 2;
+            ipt_set_policy(argv[i + 1], argv[i + 2]);
+            return 0;
+        }
+        if (strcmp(argv[i], "-A") == 0 || strcmp(argv[i], "--append") == 0) {
+            if (i + 1 >= argc) return 2;
+            return ipt_append(argv[i + 1], argc, argv, i + 2) == 0 ? 0 : 1;
+        }
+        if (strcmp(argv[i], "-D") == 0 || strcmp(argv[i], "--delete") == 0) {
+            const char *chain;
+            int num;
+            int w = 0, seen = 0;
+            if (i + 1 >= argc) return 2;
+            chain = argv[i + 1];
+            if (i + 2 < argc && argv[i + 2][0] >= '0' && argv[i + 2][0] <= '9') {
+                num = atoi(argv[i + 2]);
+                for (i = 0; i < ipt_nrules; i++) {
+                    if (strcmp(ipt_rules[i].chain, chain) != 0) {
+                        if (w != i) ipt_rules[w] = ipt_rules[i];
+                        w++;
+                        continue;
+                    }
+                    seen++;
+                    if (seen == num) continue;
+                    if (w != i) ipt_rules[w] = ipt_rules[i];
+                    w++;
+                }
+                ipt_nrules = w;
+                return 0;
+            }
+            ipt_flush(chain);
+            return 0;
+        }
+        i++;
+    }
+    ipt_list(ctx, "");
+    return 0;
+}
+
 int lb_applet_nameif(lb_ctx_t *ctx, int argc, char **argv) {
     return lb_applet_ipaddr(ctx, argc, argv);
 }

@@ -16,8 +16,12 @@ RUN mkdir -p /rootfs/bin /rootfs/sbin /rootfs/tmp /rootfs/var/tmp \
     done \
  && ln -sf lazybox /rootfs/bin/sh \
  && ln -sf lazybox /rootfs/bin/busybox \
+ && ln -sf lazybox '/rootfs/bin/[' \
  && ln -sf ../bin/lazybox /rootfs/sbin/init \
- && for n in reboot halt poweroff mount umount; do \
+ && for n in reboot halt poweroff mount umount \
+             switch_root pivot_root getty sulogin \
+             insmod modprobe losetup ip fsck swapon \
+             hwclock sysctl depmod telinit runlevel; do \
       ln -sf ../bin/lazybox "/rootfs/sbin/$n"; \
     done \
  && chmod 1777 /rootfs/tmp /rootfs/var/tmp \

@@ -591,6 +591,12 @@ int lb_exec_pipeline(lb_ctx_t *ctx, lb_pipeline_t *pl) {
             if (nassign[i] > 0) restore_assigns(ctx, saved[i], nassign[i]);
         }
         rc = stages[pl->ncmd - 1].rc;
+        if (ctx->pipefail) {
+            rc = 0;
+            for (i = 0; i < pl->ncmd; i++) {
+                if (stages[i].rc != 0) rc = stages[i].rc;
+            }
+        }
         for (i = 0; i < pl->ncmd; i++) free_argv(stages[i].argv, stages[i].argc > 0 ? stages[i].argc : 0);
     }
     for (i = 0; i < pl->ncmd; i++) free_argv(assigns[i], nassign[i]);

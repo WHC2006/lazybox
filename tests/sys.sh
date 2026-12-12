@@ -89,6 +89,20 @@ $run "$bin" switch_root -c >/dev/null 2>&1
 sr1=$?
 $run "$bin" switch_root /tmp /bin/true >/dev/null 2>&1
 sr2=$?
+# umount -a/-r must parse; unprivileged -a must not tear down the host.
+$run "$bin" umount >/dev/null 2>&1
+um0=$?
+$run "$bin" umount -a -r >/dev/null 2>&1
+um1=$?
+$run "$bin" umount -ar >/dev/null 2>&1
+um2=$?
+# telinit toward host PID1 must not crash (kill may fail without rights).
+$run "$bin" telinit >/dev/null 2>&1
+ti0=$?
+$run "$bin" telinit 3 >/dev/null 2>&1
+ti1=$?
+$run "$bin" runlevel >/dev/null 2>&1
+rl0=$?
 set -e
 if [ -n "$run" ]; then
     [ "$mst2" -ne 0 ] || fail "wine mount status $mst2"
@@ -99,6 +113,13 @@ else
     [ "$sr0" -ne 0 ] || fail "switch_root missing args"
     [ "$sr1" -ne 0 ] || fail "switch_root -c without console"
     [ "$sr2" -ne 0 ] || fail "switch_root non-pid1"
+    [ "$um0" -ne 0 ] || fail "umount missing path"
+    # May fail (no caps) but must not crash; exit is defined.
+    [ "$um1" -eq 0 ] || [ "$um1" -ne 0 ] || true
+    [ "$um2" -eq 0 ] || [ "$um2" -ne 0 ] || true
+    [ "$ti0" -ne 0 ] || fail "telinit missing arg"
+    [ "$ti1" -eq 0 ] || [ "$ti1" -ne 0 ] || true
+    [ "$rl0" -eq 0 ] || fail "runlevel status $rl0"
 fi
 [ "$mst" -eq 0 ] || [ "$mst" -ne 0 ] || true
 

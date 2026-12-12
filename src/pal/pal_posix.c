@@ -106,6 +106,7 @@ static void fill_stat(const struct stat *st, lb_stat_t *out) {
     out->nlink = (int)st->st_nlink;
     out->uid = (int)st->st_uid;
     out->gid = (int)st->st_gid;
+    out->dev = (int64_t)st->st_dev;
 }
 
 int lb_stat(const char *path, lb_stat_t *st) {
@@ -594,8 +595,18 @@ int lb_mount(const char *src, const char *dst, const char *fstype, unsigned long
     return 0;
 }
 
-int lb_umount(const char *path) {
-    if (umount(path) != 0) {
+int lb_umount(const char *path) { return lb_umount2(path, 0); }
+
+int lb_umount2(const char *path, int flags) {
+    int uflags = 0;
+    if (flags & LB_UMOUNT_FORCE) uflags |= MNT_FORCE;
+    if (flags & LB_UMOUNT_LAZY) uflags |= MNT_DETACH;
+    if (uflags) {
+        if (umount2(path, uflags) != 0) {
+            set_err(strerror(errno));
+            return -1;
+        }
+    } else if (umount(path) != 0) {
         set_err(strerror(errno));
         return -1;
     }
@@ -625,6 +636,12 @@ int lb_mount(const char *src, const char *dst, const char *fstype, unsigned long
 }
 int lb_umount(const char *path) {
     (void)path;
+    set_err("not supported");
+    return -1;
+}
+int lb_umount2(const char *path, int flags) {
+    (void)path;
+    (void)flags;
     set_err("not supported");
     return -1;
 }
@@ -1044,6 +1061,51 @@ int lb_ifconfig_set(const char *name, const char *addr, int up) {
 
 int lb_ip_addr_add(const char *name, const char *addr) {
     return if_ioctl_addr(name, addr, -1, 1);
+}
+
+int lb_ip_addr_del(const char *name, const char *addr) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    struct ifreq ifr;
+    struct sockaddr_in *in;
+    char plain[64];
+    size_t ai = 0;
+    if (fd < 0) {
+        set_err(strerror(errno));
+        return -1;
+    }
+    memset(&ifr, 0, sizeof(ifr));
+    snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", name ? name : "");
+    in = (struct sockaddr_in *)&ifr.ifr_addr;
+    in->sin_family = AF_INET;
+    if (addr && addr[0]) {
+        while (addr[ai] && addr[ai] != '/' && ai + 1 < sizeof(plain)) {
+            plain[ai] = addr[ai];
+            ai++;
+        }
+        plain[ai] = 0;
+        if (inet_pton(AF_INET, plain, &in->sin_addr) != 1) {
+            close(fd);
+            set_err("invalid address");
+            return -1;
+        }
+    } else {
+        in->sin_addr.s_addr = 0;
+    }
+#ifdef SIOCDIFADDR
+    if (ioctl(fd, SIOCDIFADDR, &ifr) == 0) {
+        close(fd);
+        return 0;
+    }
+#endif
+    /* Linux often lacks a reliable SIOCDIFADDR; clear by setting 0.0.0.0. */
+    in->sin_addr.s_addr = 0;
+    if (ioctl(fd, SIOCSIFADDR, &ifr) != 0) {
+        close(fd);
+        set_err(strerror(errno));
+        return -1;
+    }
+    close(fd);
+    return 0;
 }
 
 int lb_ip_route(char *buf, size_t n) {
@@ -1535,7 +1597,7 @@ int lb_syslog(const char *msg) {
     return 0;
 }
 
-int lb_route_add(const char *dest, const char *gw, const char *dev) {
+static int route_ioctl(int op, const char *dest, const char *gw, const char *dev) {
 #ifdef __linux__
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     struct rtentry rt;
@@ -1561,13 +1623,33 @@ int lb_route_add(const char *dest, const char *gw, const char *dev) {
         rt.rt_flags = RTF_UP;
     }
     if (dev && dev[0]) rt.rt_dev = (char *)dev;
-    if (ioctl(fd, SIOCADDRT, &rt) != 0) {
+    if (ioctl(fd, op, &rt) != 0) {
         close(fd);
         set_err(strerror(errno));
         return -1;
     }
     close(fd);
     return 0;
+#else
+    (void)op; (void)dest; (void)gw; (void)dev;
+    set_err("not supported");
+    return -1;
+#endif
+}
+
+int lb_route_add(const char *dest, const char *gw, const char *dev) {
+#ifdef __linux__
+    return route_ioctl(SIOCADDRT, dest, gw, dev);
+#else
+    (void)dest; (void)gw; (void)dev;
+    set_err("not supported");
+    return -1;
+#endif
+}
+
+int lb_route_del(const char *dest, const char *gw, const char *dev) {
+#ifdef __linux__
+    return route_ioctl(SIOCDELRT, dest, gw, dev);
 #else
     (void)dest; (void)gw; (void)dev;
     set_err("not supported");
@@ -3537,14 +3619,19 @@ int lb_rfkill_list(char *buf, size_t n) {
 }
 
 int lb_runlevel(char *buf, size_t n) {
-    FILE *fp = fopen("/var/run/utmp", "rb");
-    if (!fp) fp = fopen("/run/utmp", "rb");
+    FILE *fp = fopen("/var/run/runlevel", "r");
+    size_t got;
     if (!fp) {
         snprintf(buf, n, "unknown\n");
         return 0;
     }
+    got = fread(buf, 1, n ? n - 1 : 0, fp);
     fclose(fp);
-    snprintf(buf, n, "N 5\n");
+    if (got == 0) {
+        snprintf(buf, n, "unknown\n");
+        return 0;
+    }
+    buf[got] = 0;
     return 0;
 }
 

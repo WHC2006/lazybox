@@ -482,6 +482,22 @@ static int bi_set(lb_ctx_t *ctx, int argc, char **argv) {
             lb_pos_set(ctx, argc, argv, i + 1);
             return 0;
         }
+        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
+            const char *opt = argv[++i];
+            if (strcmp(opt, "pipefail") == 0) ctx->pipefail = 1;
+            else if (strcmp(opt, "errexit") == 0) ctx->errexit = 1;
+            else if (strcmp(opt, "nounset") == 0) ctx->nounset = 1;
+            else if (strcmp(opt, "noclobber") == 0) ctx->noclobber = 1;
+            continue;
+        }
+        if (strcmp(argv[i], "+o") == 0 && i + 1 < argc) {
+            const char *opt = argv[++i];
+            if (strcmp(opt, "pipefail") == 0) ctx->pipefail = 0;
+            else if (strcmp(opt, "errexit") == 0) ctx->errexit = 0;
+            else if (strcmp(opt, "nounset") == 0) ctx->nounset = 0;
+            else if (strcmp(opt, "noclobber") == 0) ctx->noclobber = 0;
+            continue;
+        }
         if (argv[i][0] == '-' || argv[i][0] == '+') {
             int on = argv[i][0] == '-';
             const char *p = argv[i] + 1;

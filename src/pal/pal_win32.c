@@ -277,6 +277,7 @@ static void fill_from_attr(DWORD attr, DWORD size_hi, DWORD size_lo, FILETIME mt
     st->nlink = 1;
     st->uid = 0;
     st->gid = 0;
+    st->dev = 0;
 }
 
 static int stat_common(const char *path, lb_stat_t *st, int follow) {
@@ -1058,6 +1059,7 @@ int lb_mount(const char *src, const char *dst, const char *fstype, unsigned long
     return win_unsupported();
 }
 int lb_umount(const char *path) { (void)path; return win_unsupported(); }
+int lb_umount2(const char *path, int flags) { (void)path; (void)flags; return win_unsupported(); }
 int lb_mount_move(const char *from, const char *to) { (void)from; (void)to; return win_unsupported(); }
 int lb_mounts(char *buf, size_t n) { (void)buf; (void)n; return win_unsupported(); }
 int lb_chroot(const char *path) { (void)path; return win_unsupported(); }
@@ -1135,6 +1137,10 @@ int lb_ifconfig_set(const char *name, const char *addr, int up) {
     return win_unsupported();
 }
 int lb_ip_addr_add(const char *name, const char *addr) {
+    (void)name; (void)addr;
+    return win_unsupported();
+}
+int lb_ip_addr_del(const char *name, const char *addr) {
     (void)name; (void)addr;
     return win_unsupported();
 }
@@ -1305,6 +1311,10 @@ int lb_set_epoch(long long epoch) { (void)epoch; return win_unsupported(); }
 int lb_hwclock(int op, char *buf, size_t n) { (void)op; (void)buf; (void)n; return win_unsupported(); }
 int lb_syslog(const char *msg) { (void)msg; return win_unsupported(); }
 int lb_route_add(const char *dest, const char *gw, const char *dev) {
+    (void)dest; (void)gw; (void)dev;
+    return win_unsupported();
+}
+int lb_route_del(const char *dest, const char *gw, const char *dev) {
     (void)dest; (void)gw; (void)dev;
     return win_unsupported();
 }

@@ -536,3 +536,152 @@ int lb_applet_bootchartd(lb_ctx_t *ctx, int argc, char **argv) {
     lb_close(fd);
     return 0;
 }
+
+static int getent_is_num(const char *s) {
+    const char *p = s;
+    if (!p || !*p) return 0;
+    while (*p) {
+        if (*p < '0' || *p > '9') return 0;
+        p++;
+    }
+    return 1;
+}
+
+static int getent_open_db(const char *db) {
+    char path[LB_PATH_MAX];
+    snprintf(path, sizeof(path), "/etc/%s", db);
+    return lb_open(path, LB_O_RDONLY, 0);
+}
+
+static int getent_match_passwd_group(const char *line, const char *key, int is_group) {
+    char name[128];
+    const char *p = line;
+    size_t i = 0;
+    int id = -1;
+    (void)is_group;
+    while (*p && *p != ':' && i + 1 < sizeof(name)) name[i++] = *p++;
+    name[i] = 0;
+    if (!*p) return 0;
+    p++; /* skip passwd */
+    while (*p && *p != ':') p++;
+    if (*p == ':') {
+        p++;
+        id = atoi(p);
+    }
+    if (getent_is_num(key)) return id == atoi(key);
+    return strcmp(name, key) == 0;
+}
+
+static int getent_match_hosts(const char *line, const char *key) {
+    char tok[256];
+    const char *p = line;
+    while (*p) {
+        size_t i = 0;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p || *p == '#') break;
+        while (*p && *p != ' ' && *p != '\t' && i + 1 < sizeof(tok)) tok[i++] = *p++;
+        tok[i] = 0;
+        if (tok[0] && strcmp(tok, key) == 0) return 1;
+    }
+    return 0;
+}
+
+static int getent_match_services(const char *line, const char *key) {
+    char name[128];
+    const char *p = line;
+    size_t i = 0;
+    int port;
+    while (*p == ' ' || *p == '\t') p++;
+    while (*p && *p != ' ' && *p != '\t' && *p != '/' && i + 1 < sizeof(name)) name[i++] = *p++;
+    name[i] = 0;
+    while (*p == ' ' || *p == '\t') p++;
+    port = atoi(p);
+    if (getent_is_num(key)) return port == atoi(key);
+    return strcmp(name, key) == 0;
+}
+
+static int getent_match_word(const char *line, const char *key) {
+    return getent_match_hosts(line, key);
+}
+
+static void getent_strip_comment(char *line) {
+    char *h = strchr(line, '#');
+    if (h) *h = 0;
+    while (line[0] && (line[strlen(line) - 1] == ' ' || line[strlen(line) - 1] == '\t'))
+        line[strlen(line) - 1] = 0;
+}
+
+/* getent DATABASE [KEY...] — file-backed NSS subset (passwd/group/hosts/services/...). */
+int lb_applet_getent(lb_ctx_t *ctx, int argc, char **argv) {
+    const char *db;
+    int fd;
+    char line[512];
+    int found = 0;
+    int i;
+    if (argc < 2) {
+        lb_puts_fd(ctx->fd_err, "getent: missing database\n");
+        return 1;
+    }
+    db = argv[1];
+    if (strcmp(db, "passwd") != 0 && strcmp(db, "group") != 0 && strcmp(db, "shadow") != 0 &&
+        strcmp(db, "hosts") != 0 && strcmp(db, "services") != 0 && strcmp(db, "protocols") != 0 &&
+        strcmp(db, "networks") != 0) {
+        lb_puts_fd(ctx->fd_err, "getent: unknown database\n");
+        return 1;
+    }
+    fd = getent_open_db(db);
+    if (fd < 0) {
+        lb_puts_fd(ctx->fd_err, "getent: cannot open database\n");
+        return 2;
+    }
+    while (read_line(fd, line, sizeof(line)) >= 0) {
+        int hit = 0;
+        getent_strip_comment(line);
+        if (!line[0]) continue;
+        if (argc < 3) {
+            hit = 1;
+        } else if (strcmp(db, "passwd") == 0 || strcmp(db, "group") == 0 || strcmp(db, "shadow") == 0) {
+            for (i = 2; i < argc; i++) {
+                if (strcmp(db, "shadow") == 0) {
+                    char name[128];
+                    size_t n = 0;
+                    while (line[n] && line[n] != ':' && n + 1 < sizeof(name)) {
+                        name[n] = line[n];
+                        n++;
+                    }
+                    name[n] = 0;
+                    if (strcmp(name, argv[i]) == 0) {
+                        hit = 1;
+                        break;
+                    }
+                } else if (getent_match_passwd_group(line, argv[i], strcmp(db, "group") == 0)) {
+                    hit = 1;
+                    break;
+                }
+            }
+        } else if (strcmp(db, "services") == 0) {
+            for (i = 2; i < argc; i++) {
+                if (getent_match_services(line, argv[i])) {
+                    hit = 1;
+                    break;
+                }
+            }
+        } else {
+            for (i = 2; i < argc; i++) {
+                if (getent_match_word(line, argv[i])) {
+                    hit = 1;
+                    break;
+                }
+            }
+        }
+        if (hit) {
+            lb_puts_fd(ctx->fd_out, line);
+            lb_puts_fd(ctx->fd_out, "\n");
+            found = 1;
+            if (argc >= 3) break;
+        }
+    }
+    lb_close(fd);
+    if (argc >= 3 && !found) return 2;
+    return 0;
+}

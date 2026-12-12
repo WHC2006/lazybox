@@ -244,6 +244,19 @@ int lb_applet_test(lb_ctx_t *ctx, int argc, char **argv) {
     int status = 1;
     int n = argc - 1;
     char **a = argv + 1;
+    /* BusyBox: `[` is test with a required closing `]`. */
+    if (argv[0]) {
+        const char *bn = argv[0];
+        const char *p;
+        for (p = bn; *p; p++) if (*p == '/' || *p == '\\') bn = p + 1;
+        if (strcmp(bn, "[") == 0) {
+            if (argc < 2 || strcmp(argv[argc - 1], "]") != 0) {
+                lb_puts_fd(ctx->fd_err, "[: missing ]\n");
+                return 2;
+            }
+            n = argc - 2;
+        }
+    }
     if (n > 0 && strcmp(a[0], "!") == 0) {
         neg = 1;
         a++;

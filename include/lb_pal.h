@@ -35,6 +35,7 @@ typedef struct {
     int nlink;
     int uid;
     int gid;
+    int64_t dev;
 } lb_stat_t;
 
 typedef struct {
@@ -135,6 +136,10 @@ int lb_symlink(const char *target, const char *name);
 int lb_mknod(const char *path, unsigned mode, unsigned major, unsigned minor);
 int lb_mount(const char *src, const char *dst, const char *fstype, unsigned long flags, const char *data);
 int lb_umount(const char *path);
+/* flags: LB_UMOUNT_FORCE, LB_UMOUNT_LAZY (may be combined). */
+#define LB_UMOUNT_FORCE 1
+#define LB_UMOUNT_LAZY  2
+int lb_umount2(const char *path, int flags);
 int lb_mount_move(const char *from, const char *to);
 int lb_mounts(char *buf, size_t n);
 int lb_chroot(const char *path);
@@ -155,6 +160,7 @@ int lb_uptime(double *seconds);
 int lb_ifconfig_list(char *buf, size_t n);
 int lb_ifconfig_set(const char *name, const char *addr, int up);
 int lb_ip_addr_add(const char *name, const char *addr);
+int lb_ip_addr_del(const char *name, const char *addr);
 int lb_ip_route(char *buf, size_t n);
 int lb_dhcp(const char *iface, char *out, size_t n);
 int lb_ping(const char *host, int count, char *out, size_t n);
@@ -178,6 +184,7 @@ int lb_set_epoch(long long epoch);
 int lb_hwclock(int op, char *buf, size_t n);
 int lb_syslog(const char *msg);
 int lb_route_add(const char *dest, const char *gw, const char *dev);
+int lb_route_del(const char *dest, const char *gw, const char *dev);
 int lb_http_get(const char *url, char **body, size_t *len);
 int lb_tcp_relay(const char *host, int port, int listen_mode, int fd_in, int fd_out);
 int lb_mkfifo(const char *path, unsigned mode);

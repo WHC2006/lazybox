@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+extern char **environ;
+
 /* A small awk: fields, arithmetic, comparisons, regex match, string
  * functions, if/while/for, print/printf, BEGIN/END rules, arrays,
  * getline, substitutions, user functions, and field assignment. */
@@ -2133,6 +2135,20 @@ int lb_applet_awk(lb_ctx_t *ctx, int argc, char **argv) {
     if (var_find("FS", 0) == NULL) var_set_value("FS", v_str(" "));
     if (var_find("OFS", 0) == NULL) var_set_value("OFS", v_str(" "));
     if (var_find("ORS", 0) == NULL) var_set_value("ORS", v_str("\n"));
+    if (environ) {
+        int ei;
+        for (ei = 0; environ[ei]; ei++) {
+            const char *eq = strchr(environ[ei], '=');
+            char key[256];
+            size_t kn;
+            if (!eq) continue;
+            kn = (size_t)(eq - environ[ei]);
+            if (kn == 0 || kn >= sizeof(key)) continue;
+            memcpy(key, environ[ei], kn);
+            key[kn] = 0;
+            arr_set("ENVIRON", key, v_str(eq + 1));
+        }
+    }
     lex_program(&lex, prog_text);
     g_lex = &lex;
     prog = p_program();

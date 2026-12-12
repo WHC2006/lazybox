@@ -4,7 +4,11 @@
 #
 # id:runlevels:action:process
 ::sysinit:/etc/init.d/rcS
+:5:initdefault:
 ::askfirst:-/bin/sh
 ::ctrlaltdel:/bin/reboot
 ::shutdown:/bin/umount -a -r
 ::restart:/sbin/init
+# ::powerfail:/bin/echo powerfail
+# 2:23:respawn:/sbin/getty 115200 tty2
+# ::ondemand:/bin/echo ondemand-started

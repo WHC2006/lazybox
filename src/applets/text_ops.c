@@ -1346,7 +1346,8 @@ static const char *parse_sed(const char *script, sed_state_t *st) {
     st->cmd = *p;
     if (!st->cmd) return NULL;
     p++;
-    if (st->cmd == 'd' || st->cmd == 'p' || st->cmd == 'q' || st->cmd == '=') {
+    if (st->cmd == 'd' || st->cmd == 'p' || st->cmd == 'q' || st->cmd == '=' || st->cmd == 'N' ||
+        st->cmd == 'P' || st->cmd == 'D') {
         while (*p == ' ' || *p == '\t') p++;
         return p;
     }
@@ -1449,23 +1450,59 @@ static int sed_selected(sed_state_t *st, const char *line, int lineno, int last)
     return 1;
 }
 
-static int sed_apply(lb_ctx_t *ctx, sed_prog_t *prog, const char *line, int lineno, int last) {
-    char *owned = NULL;
-    char *cur = NULL;
+/* Returns: 0 ok, 1 error, 2 deleted (suppress auto-print), 3 D-restart with remaining pattern space. */
+static int sed_apply(lb_ctx_t *ctx, sed_prog_t *prog, char **pspace, int *lineno, int *line_idx, int last) {
+    char *cur = *pspace;
     int i;
     int deleted = 0;
     int replaced = 0;
-    cur = malloc(strlen(line) + 1);
-    if (!cur) return 1;
-    strcpy(cur, line);
-    owned = cur;
     for (i = 0; i < prog->n; i++) {
         sed_state_t *st = &prog->cmds[i];
         int selected;
         if (prog->quit) break;
-        selected = sed_selected(st, cur, lineno, last);
+        selected = sed_selected(st, cur, *lineno, last);
         if (!selected) continue;
         if (st->cmd == 'd') {
+            deleted = 1;
+            break;
+        }
+        if (st->cmd == 'N') {
+            if (*line_idx + 1 < prog->nlines) {
+                char *next = prog->lines[++(*line_idx)];
+                size_t nl = strlen(cur), nn = strlen(next);
+                char *joined = malloc(nl + nn + 2);
+                if (!joined) return 1;
+                memcpy(joined, cur, nl);
+                joined[nl] = '\n';
+                memcpy(joined + nl + 1, next, nn + 1);
+                free(cur);
+                cur = joined;
+                *pspace = cur;
+                (*lineno)++;
+            } else {
+                deleted = 1;
+                prog->quit = 1;
+                break;
+            }
+            continue;
+        }
+        if (st->cmd == 'P') {
+            const char *nl = strchr(cur, '\n');
+            if (nl) lb_write_all(ctx->fd_out, cur, (size_t)(nl - cur));
+            else lb_puts_fd(ctx->fd_out, cur);
+            lb_puts_fd(ctx->fd_out, "\n");
+            continue;
+        }
+        if (st->cmd == 'D') {
+            char *nl = strchr(cur, '\n');
+            if (nl) {
+                char *rest = malloc(strlen(nl + 1) + 1);
+                if (!rest) return 1;
+                strcpy(rest, nl + 1);
+                free(cur);
+                *pspace = rest;
+                return 3;
+            }
             deleted = 1;
             break;
         }
@@ -1475,12 +1512,11 @@ static int sed_apply(lb_ctx_t *ctx, sed_prog_t *prog, const char *line, int line
                 lb_puts_fd(ctx->fd_out, "\n");
             }
             prog->quit = 1;
-            free(owned);
             return 0;
         }
         if (st->cmd == '=') {
             char num[32];
-            snprintf(num, sizeof(num), "%d\n", lineno);
+            snprintf(num, sizeof(num), "%d\n", *lineno);
             lb_puts_fd(ctx->fd_out, num);
         }
         if (st->cmd == 'i') {
@@ -1507,13 +1543,10 @@ static int sed_apply(lb_ctx_t *ctx, sed_prog_t *prog, const char *line, int line
         }
         if (st->cmd == 's') {
             char *work = NULL;
-            if (sed_replace(cur, st, &work) != 0) {
-                free(owned);
-                return 1;
-            }
-            free(owned);
-            owned = work;
-            cur = owned;
+            if (sed_replace(cur, st, &work) != 0) return 1;
+            free(cur);
+            cur = work;
+            *pspace = cur;
             if (st->print_sub && st->changed) {
                 lb_puts_fd(ctx->fd_out, cur);
                 lb_puts_fd(ctx->fd_out, "\n");
@@ -1539,9 +1572,8 @@ static int sed_apply(lb_ctx_t *ctx, sed_prog_t *prog, const char *line, int line
         lb_puts_fd(ctx->fd_out, "\n");
     }
     (void)replaced;
-    free(owned);
     (void)sed_line;
-    return 0;
+    return deleted ? 2 : 0;
 }
 
 static int sed_prog_line(lb_ctx_t *ctx, const char *line, int lineno, void *ud) {
@@ -1564,9 +1596,26 @@ static int sed_prog_line(lb_ctx_t *ctx, const char *line, int lineno, void *ud) 
 }
 
 static int sed_flush(lb_ctx_t *ctx, sed_prog_t *prog) {
-    int i, rc = 0;
-    for (i = 0; i < prog->nlines && !prog->quit; i++) {
-        if (sed_apply(ctx, prog, prog->lines[i], i + 1, i + 1 == prog->nlines) != 0) rc = 1;
+    int i = 0, rc = 0;
+    while (i < prog->nlines && !prog->quit) {
+        char *ps = malloc(strlen(prog->lines[i]) + 1);
+        int lineno = i + 1;
+        int last;
+        int ar;
+        if (!ps) {
+            rc = 1;
+            break;
+        }
+        strcpy(ps, prog->lines[i]);
+        for (;;) {
+            last = (i + 1 >= prog->nlines);
+            ar = sed_apply(ctx, prog, &ps, &lineno, &i, last);
+            if (ar == 3) continue; /* D: restart cycle with remaining pattern space */
+            if (ar == 1) rc = 1;
+            break;
+        }
+        free(ps);
+        i++;
     }
     for (i = 0; i < prog->nlines; i++) free(prog->lines[i]);
     prog->nlines = 0;

@@ -155,15 +155,120 @@ int lb_applet_mount(lb_ctx_t *ctx, int argc, char **argv) {
     return 0;
 }
 
+/* BusyBox-ish: skip virtual roots that -a must not tear down. */
+static int umount_skip_all(const char *mp) {
+    return strcmp(mp, "/") == 0 || strcmp(mp, "/proc") == 0 || strcmp(mp, "/sys") == 0 ||
+           strcmp(mp, "/dev") == 0 || strcmp(mp, "/dev/pts") == 0;
+}
+
+static int umount_decode_mp(const char *in, char *out, size_t n) {
+    size_t o = 0;
+    const char *p = in;
+    while (*p && o + 1 < n) {
+        if (p[0] == '\\' && p[1]) {
+            if (p[1] == '0' && p[2] == '4' && p[3] == '0') {
+                out[o++] = ' ';
+                p += 4;
+                continue;
+            }
+            out[o++] = p[1];
+            p += 2;
+            continue;
+        }
+        if (*p == ' ' || *p == '\t') break;
+        out[o++] = *p++;
+    }
+    out[o] = 0;
+    return o > 0 ? 0 : -1;
+}
+
+static int umount_one(lb_ctx_t *ctx, const char *path, int force, int lazy, int remount_ro) {
+    int flags = 0;
+    char resolved[LB_PATH_MAX];
+    if (resolve_path(ctx, path, resolved, sizeof(resolved)) != 0) return 1;
+    if (force) flags |= LB_UMOUNT_FORCE;
+    if (lazy) flags |= LB_UMOUNT_LAZY;
+    if (lb_umount2(resolved, flags) == 0) return 0;
+    if (remount_ro) {
+        /* MS_RDONLY|MS_REMOUNT — same numeric flags as mount applet. */
+        if (lb_mount(resolved, resolved, "", 1UL | 32UL, NULL) == 0) return 0;
+    }
+    fail_cmd(ctx, "umount");
+    return 1;
+}
+
+static int umount_all(lb_ctx_t *ctx, int force, int lazy, int remount_ro) {
+    char buf[65536];
+    char *lines[512];
+    int n = 0, i, rc = 0;
+    char *p, *nl;
+
+    if (lb_mounts(buf, sizeof(buf)) != 0) return fail_cmd(ctx, "umount");
+    p = buf;
+    while (p && *p && n < (int)(sizeof(lines) / sizeof(lines[0]))) {
+        nl = strchr(p, '\n');
+        if (nl) *nl = 0;
+        if (*p) lines[n++] = p;
+        p = nl ? nl + 1 : NULL;
+    }
+    /* Reverse order: deepest mounts first. */
+    for (i = n - 1; i >= 0; i--) {
+        char mp[LB_PATH_MAX];
+        const char *line = lines[i];
+        const char *sp = strchr(line, ' ');
+        if (!sp) continue;
+        if (umount_decode_mp(sp + 1, mp, sizeof(mp)) != 0) continue;
+        if (umount_skip_all(mp)) continue;
+        if (umount_one(ctx, mp, force, lazy, remount_ro) != 0) rc = 1;
+    }
+    return rc;
+}
+
 int lb_applet_umount(lb_ctx_t *ctx, int argc, char **argv) {
-    char path[LB_PATH_MAX];
-    if (argc < 2) {
+    int i = 1;
+    int all = 0, remount_ro = 0, force = 0, lazy = 0;
+    int rc = 0, any = 0;
+
+    while (i < argc && argv[i][0] == '-') {
+        const char *a = argv[i];
+        if (strcmp(a, "--") == 0) {
+            i++;
+            break;
+        }
+        if (strcmp(a, "-a") == 0) all = 1;
+        else if (strcmp(a, "-r") == 0) remount_ro = 1;
+        else if (strcmp(a, "-f") == 0) force = 1;
+        else if (strcmp(a, "-l") == 0) lazy = 1;
+        else if (a[1] && a[1] != '-') {
+            /* clustered: -ar, -arf, ... */
+            const char *c;
+            for (c = a + 1; *c; c++) {
+                if (*c == 'a') all = 1;
+                else if (*c == 'r') remount_ro = 1;
+                else if (*c == 'f') force = 1;
+                else if (*c == 'l') lazy = 1;
+                else {
+                    lb_puts_fd(ctx->fd_err, "umount: invalid option\n");
+                    return 1;
+                }
+            }
+        } else {
+            lb_puts_fd(ctx->fd_err, "umount: invalid option\n");
+            return 1;
+        }
+        i++;
+    }
+
+    if (all) return umount_all(ctx, force, lazy, remount_ro);
+    if (i >= argc) {
         lb_puts_fd(ctx->fd_err, "umount: missing path\n");
         return 1;
     }
-    if (resolve_path(ctx, argv[1], path, sizeof(path)) != 0) return 1;
-    if (lb_umount(path) != 0) return fail_cmd(ctx, "umount");
-    return 0;
+    for (; i < argc; i++) {
+        any = 1;
+        if (umount_one(ctx, argv[i], force, lazy, remount_ro) != 0) rc = 1;
+    }
+    return any ? rc : 1;
 }
 
 static int run_after_root(lb_ctx_t *ctx, int argc, char **argv, int start) {
@@ -570,6 +675,9 @@ typedef struct {
     int respawn;
 } init_ent_t;
 
+#define INIT_RUNLEVEL_FILE "/var/run/runlevel"
+#define INIT_RUNLEVEL_REQ  "/var/run/runlevel.req"
+
 #if !defined(_WIN32)
 static volatile sig_atomic_t init_got_term;
 static volatile sig_atomic_t init_got_int;
@@ -578,12 +686,16 @@ static volatile sig_atomic_t init_got_hup;
 static volatile sig_atomic_t init_got_usr1;
 static volatile sig_atomic_t init_got_usr2;
 static volatile sig_atomic_t init_got_pwr;
+static volatile sig_atomic_t init_got_winch;
 
 static void init_on_sig(int sig) {
     if (sig == SIGTERM) init_got_term = 1;
     else if (sig == SIGINT) init_got_int = 1;
     else if (sig == SIGQUIT) init_got_quit = 1;
     else if (sig == SIGHUP) init_got_hup = 1;
+#ifdef SIGWINCH
+    else if (sig == SIGWINCH) init_got_winch = 1;
+#endif
 #ifdef SIGUSR1
     else if (sig == SIGUSR1) init_got_usr1 = 1;
 #endif
@@ -609,6 +721,9 @@ static void init_install_signals(void) {
     init_catch(SIGINT, init_on_sig);
     init_catch(SIGQUIT, init_on_sig);
     init_catch(SIGHUP, init_on_sig);
+#ifdef SIGWINCH
+    init_catch(SIGWINCH, init_on_sig);
+#endif
 #ifdef SIGUSR1
     init_catch(SIGUSR1, init_on_sig);
 #endif
@@ -802,7 +917,8 @@ static int parse_inittab(const char *text, init_ent_t **ents, int *n, int *cap) 
                 *colon = 0;
                 fields[fi] = colon + 1;
             }
-            if (fi == 4 && fields[3][0]) {
+            /* Allow empty process (e.g. initdefault / off). */
+            if (fi == 4) {
                 if (add_init_ent(ents, n, cap, fields[0], fields[1], fields[2], fields[3]) != 0) break;
             }
         }
@@ -914,39 +1030,207 @@ static int init_supervise_cmd(lb_ctx_t *ctx, const char *self, int argc, char **
     }
 }
 
-static int init_inittab_loop(lb_ctx_t *ctx, const char *self, init_ent_t *ents, int n) {
+static int init_is_runlevel_char(char c) {
+    return (c >= '0' && c <= '6') || c == 'S' || c == 's';
+}
+
+static void init_write_runlevel(char prev, char cur) {
+    char line[8];
+    int fd;
+    lb_mkdir("/var/run");
+    /* runlevel(8) style: "N 5\n" */
+    snprintf(line, sizeof(line), "%c %c\n", prev ? prev : 'N', cur ? cur : 'N');
+    fd = lb_open(INIT_RUNLEVEL_FILE, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0644);
+    if (fd < 0) return;
+    lb_write(fd, line, strlen(line));
+    lb_close(fd);
+}
+
+static int init_read_runlevel_req(char *out) {
+    char buf[8];
+    int fd, n;
+    *out = 0;
+    fd = lb_open(INIT_RUNLEVEL_REQ, LB_O_RDONLY, 0);
+    if (fd < 0) return -1;
+    n = lb_read(fd, buf, sizeof(buf) - 1);
+    lb_close(fd);
+    lb_unlink(INIT_RUNLEVEL_REQ);
+    if (n <= 0) return -1;
+    buf[n] = 0;
+    if (!init_is_runlevel_char(buf[0])) return -1;
+    *out = (buf[0] == 's') ? 'S' : buf[0];
+    return 0;
+}
+
+static int init_action_meta(const char *act) {
+    return strcmp(act, "ctrlaltdel") == 0 || strcmp(act, "shutdown") == 0 ||
+           strcmp(act, "restart") == 0 || strcmp(act, "initdefault") == 0 ||
+           strcmp(act, "off") == 0;
+}
+
+static void init_stop_pid(int pid) {
+    int st = 0, i;
+    if (pid <= 0) return;
+#if !defined(_WIN32)
+    lb_kill(pid, SIGTERM);
+    for (i = 0; i < 20; i++) {
+        pid_t p = waitpid(pid, &st, WNOHANG);
+        if (p == pid) return;
+        lb_sleep_ms(50);
+    }
+    lb_kill(pid, SIGKILL);
+    waitpid(pid, &st, 0);
+#else
+    (void)st;
+    (void)i;
+#endif
+}
+
+static void init_start_ent(lb_ctx_t *ctx, const char *self, init_ent_t *e, int allow_ask) {
+    int pid = 0;
+    const char *act = e->action;
+    if (e->cmd[0] == 0) return;
+    init_try_open_tty(e->id);
+    if (strcmp(act, "sysinit") == 0 || strcmp(act, "wait") == 0 || strcmp(act, "bootwait") == 0 ||
+        strcmp(act, "powerwait") == 0 || strcmp(act, "powerfail") == 0 ||
+        strcmp(act, "powerokwait") == 0) {
+        if (strcmp(act, "sysinit") == 0 && e->cmd[0] == '/' && !strchr(e->cmd, ' ')) {
+            lb_stat_t st;
+            if (lb_stat(e->cmd, &st) != 0) return;
+        }
+        if (start_proc_field(self, e->cmd, &pid) == 0) wait_pid_done(pid);
+        e->pid = 0;
+        return;
+    }
+    if (strcmp(act, "askfirst") == 0 && allow_ask) ask_enter(ctx);
+    if (start_proc_field(self, e->cmd, &pid) == 0) {
+        e->pid = pid;
+        if (strcmp(act, "respawn") == 0 || strcmp(act, "askfirst") == 0 ||
+            strcmp(act, "ondemand") == 0)
+            e->respawn = 1;
+    }
+}
+
+static void init_apply_runlevel(lb_ctx_t *ctx, const char *self, init_ent_t *ents, int n,
+                               char *prev, char *cur, char neu) {
+    int i;
+    if (neu == 's') neu = 'S';
+    if (!init_is_runlevel_char(neu)) return;
+    if (neu == *cur) return;
+
+    /* Special: 0 = halt, 6 = reboot after shutdown. */
+    if (neu == '0' || neu == '6') {
+        *prev = *cur;
+        *cur = neu;
+        init_write_runlevel(*prev, *cur);
+        run_action_cmds(self, ents, n, "shutdown");
+        init_try_reboot_or_exit(neu == '0' ? 2 : 0);
+        return;
+    }
+
+    for (i = 0; i < n; i++) {
+        const char *act = ents[i].action;
+        if (!(strcmp(act, "respawn") == 0 || strcmp(act, "askfirst") == 0 ||
+              strcmp(act, "ondemand") == 0))
+            continue;
+        if (ents[i].pid <= 0) continue;
+        if (runlevels_match(ents[i].runlevels, neu) || runlevels_match(ents[i].runlevels, 'S'))
+            continue;
+        init_stop_pid(ents[i].pid);
+        ents[i].pid = 0;
+        if (strcmp(act, "ondemand") == 0) ents[i].respawn = 0;
+    }
+
+    *prev = *cur;
+    *cur = neu;
+    init_write_runlevel(*prev, *cur);
+
+    for (i = 0; i < n; i++) {
+        const char *act = ents[i].action;
+        if (strcmp(act, "off") == 0 || init_action_meta(act)) continue;
+        if (strcmp(act, "sysinit") == 0 || strcmp(act, "bootwait") == 0) continue;
+        if (!runlevels_match(ents[i].runlevels, *cur) && !runlevels_match(ents[i].runlevels, 'S'))
+            continue;
+        if (strcmp(act, "ondemand") == 0 || strcmp(act, "respawn") == 0 ||
+            strcmp(act, "askfirst") == 0 || strcmp(act, "once") == 0 || strcmp(act, "boot") == 0) {
+            if (ents[i].pid > 0) continue;
+            init_start_ent(ctx, self, &ents[i], strcmp(act, "askfirst") == 0);
+        }
+    }
+    (void)ctx;
+}
+
+static int init_reload_inittab(lb_ctx_t *ctx, const char *self, init_ent_t **ents, int *n, int *cap,
+                              char cur) {
+    char *text = NULL;
+    init_ent_t *neu = NULL;
+    int nn = 0, ncap = 0, i, j;
+    if (read_file_text("/etc/inittab", &text) == 0 && text) {
+        parse_inittab(text, &neu, &nn, &ncap);
+        free(text);
+    } else {
+        load_default_inittab(&neu, &nn, &ncap);
+    }
+    /* Stop old respawns that disappear or leave this level. */
+    for (i = 0; i < *n; i++) {
+        int keep = 0;
+        if ((*ents)[i].pid <= 0) continue;
+        for (j = 0; j < nn; j++) {
+            if (strcmp((*ents)[i].cmd, neu[j].cmd) == 0 &&
+                strcmp((*ents)[i].action, neu[j].action) == 0 &&
+                (runlevels_match(neu[j].runlevels, cur) || runlevels_match(neu[j].runlevels, 'S'))) {
+                neu[j].pid = (*ents)[i].pid;
+                neu[j].respawn = (*ents)[i].respawn;
+                keep = 1;
+                break;
+            }
+        }
+        if (!keep) init_stop_pid((*ents)[i].pid);
+    }
+    free(*ents);
+    *ents = neu;
+    *n = nn;
+    *cap = ncap;
+    for (i = 0; i < *n; i++) {
+        const char *act = (*ents)[i].action;
+        if (strcmp(act, "off") == 0 || init_action_meta(act)) continue;
+        if (strcmp(act, "ondemand") == 0) continue; /* only via telinit */
+        if (!runlevels_match((*ents)[i].runlevels, cur) && !runlevels_match((*ents)[i].runlevels, 'S'))
+            continue;
+        if ((*ents)[i].pid > 0) continue;
+        if (strcmp(act, "respawn") == 0 || strcmp(act, "askfirst") == 0)
+            init_start_ent(ctx, self, &(*ents)[i], 0);
+    }
+    return 0;
+}
+
+static int init_inittab_loop(lb_ctx_t *ctx, const char *self, init_ent_t **ents_io, int *n_io,
+                            int *cap_io) {
+    init_ent_t *ents = *ents_io;
+    int n = *n_io;
+    char prev_level = 'N';
     char cur_level = '5';
     int i;
     int shell_pid = 0;
     int shell_mode = 0;
 
     for (i = 0; i < n; i++) {
-        int pid = 0;
+        if (strcmp(ents[i].action, "initdefault") == 0 && ents[i].runlevels[0]) {
+            cur_level = ents[i].runlevels[0];
+            if (cur_level == 's') cur_level = 'S';
+            break;
+        }
+    }
+    init_write_runlevel(prev_level, cur_level);
+
+    for (i = 0; i < n; i++) {
         const char *act = ents[i].action;
-        if (strcmp(act, "ctrlaltdel") == 0 || strcmp(act, "shutdown") == 0 || strcmp(act, "restart") == 0)
-            continue;
+        if (strcmp(act, "off") == 0 || init_action_meta(act)) continue;
+        if (strcmp(act, "ondemand") == 0) continue; /* telinit only */
         if (!runlevels_match(ents[i].runlevels, cur_level) &&
             !runlevels_match(ents[i].runlevels, 'S'))
             continue;
-        init_try_open_tty(ents[i].id);
-        if (strcmp(act, "sysinit") == 0 || strcmp(act, "wait") == 0 || strcmp(act, "bootwait") == 0) {
-            if (strcmp(act, "sysinit") == 0 && ents[i].cmd[0] == '/' && !strchr(ents[i].cmd, ' ')) {
-                lb_stat_t st;
-                if (lb_stat(ents[i].cmd, &st) != 0) continue;
-            }
-            if (start_proc_field(self, ents[i].cmd, &pid) == 0) wait_pid_done(pid);
-        } else if (strcmp(act, "once") == 0 || strcmp(act, "boot") == 0) {
-            start_proc_field(self, ents[i].cmd, &pid);
-            ents[i].pid = pid;
-        } else if (strcmp(act, "respawn") == 0 || strcmp(act, "askfirst") == 0) {
-            if (strcmp(act, "askfirst") == 0) ask_enter(ctx);
-            start_proc_field(self, ents[i].cmd, &pid);
-            ents[i].pid = pid;
-            ents[i].respawn = 1;
-        } else {
-            start_proc_field(self, ents[i].cmd, &pid);
-            ents[i].pid = pid;
-        }
+        init_start_ent(ctx, self, &ents[i], 1);
     }
 
     if (n == 0) {
@@ -961,16 +1245,21 @@ static int init_inittab_loop(lb_ctx_t *ctx, const char *self, init_ent_t *ents, 
         if (init_got_int) {
             init_got_int = 0;
             run_action_cmds(self, ents, n, "ctrlaltdel");
-            init_try_reboot_or_exit(0); /* reboot */
+            init_try_reboot_or_exit(0);
         }
-        if (init_got_term || init_got_usr1 || init_got_usr2 || init_got_pwr) {
-            /* BusyBox: TERM=reboot, USR1=halt, USR2/PWR=poweroff. */
-            int action = 0; /* reboot */
-            if (init_got_usr1) action = 2; /* halt */
-            if (init_got_usr2 || init_got_pwr) action = 1; /* poweroff */
-            init_got_term = init_got_usr1 = init_got_usr2 = init_got_pwr = 0;
+        if (init_got_term || init_got_usr1 || init_got_usr2) {
+            int action = 0;
+            if (init_got_usr1) action = 2;
+            if (init_got_usr2) action = 1;
+            init_got_term = init_got_usr1 = init_got_usr2 = 0;
             run_action_cmds(self, ents, n, "shutdown");
             init_try_reboot_or_exit(action);
+        }
+        if (init_got_pwr) {
+            init_got_pwr = 0;
+            run_action_cmds(self, ents, n, "powerfail");
+            run_action_cmds(self, ents, n, "powerwait");
+            run_action_cmds(self, ents, n, "powerokwait");
         }
         if (init_got_quit) {
             init_got_quit = 0;
@@ -983,9 +1272,17 @@ static int init_inittab_loop(lb_ctx_t *ctx, const char *self, init_ent_t *ents, 
             }
             return 1;
         }
+        if (init_got_winch) {
+            char req = 0;
+            init_got_winch = 0;
+            if (init_read_runlevel_req(&req) == 0)
+                init_apply_runlevel(ctx, self, ents, n, &prev_level, &cur_level, req);
+        }
         if (init_got_hup) {
             init_got_hup = 0;
-            /* Best-effort: cannot easily rebuild table mid-loop without complexity. */
+            init_reload_inittab(ctx, self, &ents, &n, cap_io, cur_level);
+            *ents_io = ents;
+            *n_io = n;
         }
 #endif
         rc = init_wait_any(&pid, &status);
@@ -1011,6 +1308,47 @@ static int init_inittab_loop(lb_ctx_t *ctx, const char *self, init_ent_t *ents, 
     }
 }
 
+static int init_request_runlevel(lb_ctx_t *ctx, char level) {
+    char line[4];
+    int fd;
+    if (level == 's') level = 'S';
+    if (!init_is_runlevel_char(level)) {
+        lb_puts_fd(ctx->fd_err, "telinit: invalid runlevel\n");
+        return 1;
+    }
+    lb_mkdir("/var/run");
+    snprintf(line, sizeof(line), "%c\n", level);
+    fd = lb_open(INIT_RUNLEVEL_REQ, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0644);
+    if (fd < 0) {
+        lb_puts_fd(ctx->fd_err, "telinit: cannot write request\n");
+        return 1;
+    }
+    lb_write(fd, line, strlen(line));
+    lb_close(fd);
+#if !defined(_WIN32)
+#ifdef SIGWINCH
+    if (lb_kill(1, SIGWINCH) != 0) {
+        fail_cmd(ctx, "telinit");
+        return 1;
+    }
+#else
+    lb_puts_fd(ctx->fd_err, "telinit: SIGWINCH unavailable\n");
+    return 1;
+#endif
+#else
+    (void)ctx;
+#endif
+    return 0;
+}
+
+int lb_applet_telinit(lb_ctx_t *ctx, int argc, char **argv) {
+    if (argc < 2 || !argv[1] || !argv[1][0]) {
+        lb_puts_fd(ctx->fd_err, "telinit: need runlevel\n");
+        return 1;
+    }
+    return init_request_runlevel(ctx, argv[1][0]);
+}
+
 int lb_applet_init(lb_ctx_t *ctx, int argc, char **argv) {
     char *text = NULL;
     char self[LB_PATH_MAX];
@@ -1019,6 +1357,8 @@ int lb_applet_init(lb_ctx_t *ctx, int argc, char **argv) {
     int rc;
 
     if (lb_getpid() != 1) {
+        if (argc >= 2 && argv[1] && init_is_runlevel_char(argv[1][0]) && argv[1][1] == 0)
+            return init_request_runlevel(ctx, argv[1][0]);
         lb_puts_fd(ctx->fd_err, "init: must run as PID 1\n");
         return 1;
     }
@@ -1034,7 +1374,7 @@ int lb_applet_init(lb_ctx_t *ctx, int argc, char **argv) {
     } else {
         load_default_inittab(&ents, &n, &cap);
     }
-    rc = init_inittab_loop(ctx, self, ents, n);
+    rc = init_inittab_loop(ctx, self, &ents, &n, &cap);
     free(ents);
     return rc;
 }
@@ -1681,18 +2021,40 @@ int lb_applet_ip(lb_ctx_t *ctx, int argc, char **argv) {
         if (lb_ifconfig_list(buf, sizeof(buf)) != 0) return fail_cmd(ctx, "ip");
         return lb_puts_fd(ctx->fd_out, buf) == 0 ? 0 : 1;
     }
-    if (strcmp(obj, "addr") == 0) {
-        if (argc >= 5 && strcmp(argv[2], "add") == 0) {
+    if (strcmp(obj, "addr") == 0 || strcmp(obj, "address") == 0) {
+        if (argc >= 5 && (strcmp(argv[2], "add") == 0 || strcmp(argv[2], "del") == 0 || strcmp(argv[2], "delete") == 0)) {
             const char *dev = argv[argc - 1];
-            if (argc >= 6 && strcmp(argv[4], "dev") == 0) dev = argv[5];
-            if (lb_ip_addr_add(dev, argv[3]) != 0) return fail_cmd(ctx, "ip");
+            int i;
+            for (i = 3; i < argc - 1; i++) {
+                if (strcmp(argv[i], "dev") == 0 && i + 1 < argc) {
+                    dev = argv[i + 1];
+                    break;
+                }
+            }
+            if (strcmp(argv[2], "add") == 0) {
+                if (lb_ip_addr_add(dev, argv[3]) != 0) return fail_cmd(ctx, "ip");
+            } else if (lb_ip_addr_del(dev, argv[3]) != 0) {
+                return fail_cmd(ctx, "ip");
+            }
+            return 0;
+        }
+        if (argc >= 4 && strcmp(argv[2], "flush") == 0) {
+            const char *dev = argv[argc - 1];
+            int i;
+            for (i = 3; i < argc; i++) {
+                if (strcmp(argv[i], "dev") == 0 && i + 1 < argc) {
+                    dev = argv[i + 1];
+                    break;
+                }
+            }
+            if (lb_ip_addr_del(dev, NULL) != 0) return fail_cmd(ctx, "ip");
             return 0;
         }
         if (lb_ifconfig_list(buf, sizeof(buf)) != 0) return fail_cmd(ctx, "ip");
         return lb_puts_fd(ctx->fd_out, buf) == 0 ? 0 : 1;
     }
     if (strcmp(obj, "route") == 0) {
-        if (argc >= 4 && strcmp(argv[2], "add") == 0) {
+        if (argc >= 4 && (strcmp(argv[2], "add") == 0 || strcmp(argv[2], "del") == 0 || strcmp(argv[2], "delete") == 0)) {
             const char *dest = argv[3];
             const char *gw = "";
             const char *dev = "";
@@ -1701,7 +2063,16 @@ int lb_applet_ip(lb_ctx_t *ctx, int argc, char **argv) {
                 if ((strcmp(argv[i], "via") == 0 || strcmp(argv[i], "gw") == 0) && i + 1 < argc) gw = argv[++i];
                 else if (strcmp(argv[i], "dev") == 0 && i + 1 < argc) dev = argv[++i];
             }
-            if (lb_route_add(dest, gw, dev) != 0) return fail_cmd(ctx, "ip");
+            if (strcmp(argv[2], "add") == 0) {
+                if (lb_route_add(dest, gw, dev) != 0) return fail_cmd(ctx, "ip");
+            } else if (lb_route_del(dest, gw, dev) != 0) {
+                return fail_cmd(ctx, "ip");
+            }
+            return 0;
+        }
+        if (argc >= 3 && strcmp(argv[2], "flush") == 0) {
+            /* Best-effort: delete default route if present. */
+            lb_route_del("default", "", "");
             return 0;
         }
         if (lb_ip_route(buf, sizeof(buf)) != 0) return fail_cmd(ctx, "ip");

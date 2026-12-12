@@ -42,6 +42,10 @@ if [ -z "$run" ]; then
     $run "$bin" iplink >/dev/null || fail "iplink"
     $run "$bin" iproute >/dev/null || fail "iproute"
     $run "$bin" arp >/dev/null || fail "arp"
+    $run "$bin" ip addr >/dev/null || fail "ip addr"
+    $run "$bin" ip route >/dev/null || fail "ip route"
+    $run "$bin" iptables -L >/dev/null || fail "iptables -L"
+    $run "$bin" iptables -F >/dev/null || fail "iptables -F"
 
     if $run "$bin" ifup >/dev/null 2>&1; then
         fail "ifup missing interface"

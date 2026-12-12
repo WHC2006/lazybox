@@ -63,7 +63,7 @@ TRE = vendor/tre-regex/regcomp.c vendor/tre-regex/regexec.c \
 HOST_SRC = $(CORE) src/pal/pal_posix.c $(TRE)
 WIN_SRC = $(CORE) src/pal/pal_win32.c $(TRE)
 
-.PHONY: all windows android clean check check-windows check-docker docker core shell basic full check-profiles
+.PHONY: all windows android clean check check-windows check-docker docker docker-multi core shell basic full check-profiles
 
 ANDROID_AR ?= $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
 
@@ -160,9 +160,17 @@ check-profiles:
 	sh tests/profile.sh full ./lazybox
 
 DOCKER_IMAGE ?= lazybox:local
+DOCKER_PLATFORMS ?= linux/amd64,linux/arm64
 LB_SRC_ID ?= $(shell cksum src/applets/boot_ops.c Dockerfile docker/rootfs/etc/init.d/rcS 2>/dev/null | cksum | awk '{print $$1}')
 docker:
 	docker build --build-arg PROFILE=$(PROFILE) --build-arg LB_SRC_ID=$(LB_SRC_ID) -t $(DOCKER_IMAGE) .
+
+# Multi-arch via buildx (needs qemu/binfmt for cross). Loads one local tag per arch.
+docker-multi:
+	docker buildx build --platform $(DOCKER_PLATFORMS) \
+		--build-arg PROFILE=$(PROFILE) --build-arg LB_SRC_ID=$(LB_SRC_ID) \
+		-t $(DOCKER_IMAGE) --pull=false .
+	@echo "docker-multi: built $(DOCKER_IMAGE) for $(DOCKER_PLATFORMS) (use --push to a registry to keep all platforms)"
 
 check-docker: docker
 	DOCKER_IMAGE=$(DOCKER_IMAGE) sh tests/docker.sh

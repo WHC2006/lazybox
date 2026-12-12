@@ -866,11 +866,78 @@ static int tar_add_dir(mbuf_t *b, lb_ctx_t *ctx, const char *fs_path, const char
 
 static int tar_follow;
 static int tar_preserve;
+static const char *tar_excludes[64];
+static int tar_nexclude;
+static int tar_strip;
+
+static int tar_name_match(const char *pat, const char *name) {
+    const char *base = name;
+    const char *p;
+    for (p = name; *p; p++)
+        if (*p == '/' || *p == '\\') base = p + 1;
+    /* Simple glob: *, ?, and literal. Match against full path and basename. */
+    {
+        const char *candidates[2];
+        int c;
+        candidates[0] = name;
+        candidates[1] = base;
+        for (c = 0; c < 2; c++) {
+            const char *s = candidates[c];
+            const char *pp = pat;
+            const char *star = NULL, *mark = NULL;
+            for (;;) {
+                if (*pp == '*') {
+                    star = ++pp;
+                    mark = s;
+                    continue;
+                }
+                if (!*pp) return 1;
+                if (*s && (*pp == '?' || *pp == *s)) {
+                    pp++;
+                    s++;
+                    continue;
+                }
+                if (star) {
+                    pp = star;
+                    s = ++mark;
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    return 0;
+}
+
+static int tar_excluded(const char *name) {
+    int i;
+    for (i = 0; i < tar_nexclude; i++) {
+        if (tar_name_match(tar_excludes[i], name)) return 1;
+    }
+    return 0;
+}
+
+static void tar_strip_name(char *name, int n) {
+    int left = n;
+    char *p = name;
+    if (n <= 0) return;
+    while (left > 0 && *p) {
+        char *slash = strchr(p, '/');
+        if (!slash) {
+            name[0] = 0;
+            return;
+        }
+        p = slash + 1;
+        left--;
+    }
+    if (p != name) memmove(name, p, strlen(p) + 1);
+}
 
 static int tar_add(mbuf_t *b, lb_ctx_t *ctx, const char *fs_path, const char *name, int depth) {
     lb_stat_t st;
     char clean[LB_PATH_MAX];
     if (depth > 64) return 0;
+    if (tar_excluded(name)) return 0;
     if ((tar_follow ? lb_stat(fs_path, &st) : lb_lstat(fs_path, &st)) != 0) return -1;
     if (!tar_follow && st.is_lnk) {
         char target[LB_PATH_MAX];
@@ -964,6 +1031,14 @@ static int tar_walk(mbuf_t *b, lb_ctx_t *ctx, const char *base, int create, int 
         size = tar_parse_octal((const char *)h + 124, 12);
         type = (char)h[156];
         off += TAR_BLOCK;
+        if (!list && !tar_to_stdout) tar_strip_name(name, tar_strip);
+        if (name[0] == 0) {
+            if (size > 0) {
+                off += (size_t)size;
+                if (off % TAR_BLOCK) off += TAR_BLOCK - (off % TAR_BLOCK);
+            }
+            continue;
+        }
         if (verbose) {
             char line[LB_PATH_MAX + 128];
             char mode[12];
@@ -1070,17 +1145,65 @@ static int tar_walk(mbuf_t *b, lb_ctx_t *ctx, const char *base, int create, int 
 }
 
 /* tar [-c|-x|-t] [-z] [-v] [-f ARCHIVE] [-C DIR] [NAME...] */
+static int tar_load_names(lb_ctx_t *ctx, const char *listfile, const char **names, char **owned, int *nnames,
+                          int maxn) {
+    char path[LB_PATH_MAX];
+    char line[LB_PATH_MAX];
+    size_t i = 0;
+    int fd;
+    if (lb_path_resolve(ctx, listfile, path, sizeof(path)) != 0) return -1;
+    fd = lb_open(path, LB_O_RDONLY, 0);
+    if (fd < 0) return -1;
+    for (;;) {
+        char c;
+        int r = lb_read(fd, &c, 1);
+        if (r < 0) {
+            lb_close(fd);
+            return -1;
+        }
+        if (r == 0 || c == '\n') {
+            if (i > 0) {
+                char *dup;
+                line[i] = 0;
+                if (*nnames >= maxn) {
+                    lb_close(fd);
+                    return -1;
+                }
+                dup = malloc(i + 1);
+                if (!dup) {
+                    lb_close(fd);
+                    return -1;
+                }
+                memcpy(dup, line, i + 1);
+                owned[*nnames] = dup;
+                names[(*nnames)++] = dup;
+                i = 0;
+            }
+            if (r == 0) break;
+            continue;
+        }
+        if (c == '\r') continue;
+        if (i + 1 < sizeof(line)) line[i++] = c;
+    }
+    lb_close(fd);
+    return 0;
+}
+
 int lb_applet_tar(lb_ctx_t *ctx, int argc, char **argv) {
     int create = 0, extract = 0, list = 0, gz = 0, bz = 0, xz = 0, verbose = 0;
     tar_follow = 0;
     tar_preserve = 0;
     tar_to_stdout = 0;
     tar_keep = 0;
+    tar_nexclude = 0;
+    tar_strip = 0;
     const char *archive = NULL;
     const char *base = NULL;
     int i, rc = 0, nnames = 0;
     const char *names[256];
+    char *owned[256];
     mbuf_t in, out;
+    memset(owned, 0, sizeof(owned));
 
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -1094,7 +1217,17 @@ int lb_applet_tar(lb_ctx_t *ctx, int argc, char **argv) {
             else if (strcmp(a, "--extract") == 0 || strcmp(a, "--get") == 0) extract = 1;
             else if (strcmp(a, "--list") == 0) list = 1;
             else if (strcmp(a, "--verbose") == 0) verbose = 1;
-            else {
+            else if (strncmp(a, "--exclude=", 10) == 0) {
+                if (tar_nexclude < (int)(sizeof(tar_excludes) / sizeof(tar_excludes[0])))
+                    tar_excludes[tar_nexclude++] = a + 10;
+            } else if (strcmp(a, "--exclude") == 0 && i + 1 < argc) {
+                if (tar_nexclude < (int)(sizeof(tar_excludes) / sizeof(tar_excludes[0])))
+                    tar_excludes[tar_nexclude++] = argv[++i];
+            } else if (strncmp(a, "--strip-components=", 19) == 0) {
+                tar_strip = atoi(a + 19);
+            } else if (strcmp(a, "--strip-components") == 0 && i + 1 < argc) {
+                tar_strip = atoi(argv[++i]);
+            } else {
                 lb_puts_fd(ctx->fd_err, "tar: unknown option -- see busybox tar\n");
                 return 1;
             }
@@ -1127,6 +1260,20 @@ int lb_applet_tar(lb_ctx_t *ctx, int argc, char **argv) {
                         o += strlen(o) - 1;
                     } else if (i + 1 < argc) {
                         base = argv[++i];
+                    }
+                } else if (*o == 'T') {
+                    const char *listfile = NULL;
+                    if (o[1]) {
+                        listfile = o + 1;
+                        o += strlen(o) - 1;
+                    } else if (i + 1 < argc) {
+                        listfile = argv[++i];
+                    }
+                    if (!listfile || tar_load_names(ctx, listfile, names, owned, &nnames,
+                                                    (int)(sizeof(names) / sizeof(names[0]))) != 0) {
+                        lb_puts_fd(ctx->fd_err, "tar: cannot read -T list\n");
+                        for (i = 0; i < nnames; i++) free(owned[i]);
+                        return 1;
                     }
                 } else {
                     lb_puts_fd(ctx->fd_err, "tar: unknown option\n");
@@ -1202,18 +1349,23 @@ int lb_applet_tar(lb_ctx_t *ctx, int argc, char **argv) {
             rc = 1;
         }
         free(out.p);
+        for (i = 0; i < nnames; i++) free(owned[i]);
         return rc;
     }
     /* read the archive */
     if (archive) {
         char path[LB_PATH_MAX];
         int fd;
-        if (lb_path_resolve(ctx, archive, path, sizeof(path)) != 0) return 1;
+        if (lb_path_resolve(ctx, archive, path, sizeof(path)) != 0) {
+            for (i = 0; i < nnames; i++) free(owned[i]);
+            return 1;
+        }
         fd = lb_open(path, LB_O_RDONLY, 0);
         if (fd < 0) {
             char line[LB_PATH_MAX + 64];
             snprintf(line, sizeof(line), "tar: %s: %s\n", archive, lb_last_error());
             lb_puts_fd(ctx->fd_err, line);
+            for (i = 0; i < nnames; i++) free(owned[i]);
             return 1;
         }
         if (read_all_fd(fd, &in) != 0) rc = 1;
@@ -1223,6 +1375,7 @@ int lb_applet_tar(lb_ctx_t *ctx, int argc, char **argv) {
     }
     if (rc != 0) {
         free(in.p);
+        for (i = 0; i < nnames; i++) free(owned[i]);
         return 1;
     }
     if (bz || (in.n > 3 && in.p[0] == 'B' && in.p[1] == 'Z' && in.p[2] == 'h')) {
@@ -1267,5 +1420,6 @@ int lb_applet_tar(lb_ctx_t *ctx, int argc, char **argv) {
         if (tar_walk(&in, ctx, base, 0, verbose, list, names[i] ? names[i] : "") != 0) rc = 1;
     }
     free(in.p);
+    for (i = 0; i < nnames; i++) free(owned[i]);
     return rc;
 }
