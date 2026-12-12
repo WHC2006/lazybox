@@ -781,6 +781,7 @@ static int curl_join_url(const char *base, const char *loc, char *out, size_t n)
 int lb_applet_curl(lb_ctx_t *ctx, int argc, char **argv) {
     const char *url_arg = NULL;
     const char *outname = "-";
+    const char *write_fmt = NULL;
     int remote_name = 0;
     int silent = 0;
     int fail_http = 0;
@@ -800,7 +801,10 @@ int lb_applet_curl(lb_ctx_t *ctx, int argc, char **argv) {
 
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
-        if (strcmp(a, "-o") == 0 && i + 1 < argc) {
+        if (strcmp(a, "--version") == 0) {
+            lb_puts_fd(ctx->fd_out, "curl lazybox (HTTP/HTTPS GET)\n");
+            return 0;
+        } else if (strcmp(a, "-o") == 0 && i + 1 < argc) {
             outname = argv[++i];
             remote_name = 0;
         } else if (strcmp(a, "-O") == 0) {
@@ -815,6 +819,10 @@ int lb_applet_curl(lb_ctx_t *ctx, int argc, char **argv) {
             /* TLS stack does not verify CA yet; accepted */
         } else if (strcmp(a, "-L") == 0 || strcmp(a, "--location") == 0) {
             follow = 1;
+        } else if (strcmp(a, "-w") == 0 || strcmp(a, "--write-out") == 0) {
+            if (i + 1 < argc) write_fmt = argv[++i];
+        } else if (strncmp(a, "--write-out=", 12) == 0) {
+            write_fmt = a + 12;
         } else if (strcmp(a, "--retry") == 0 && i + 1 < argc) {
             retries = atoi(argv[++i]);
             if (retries < 0) retries = 0;
@@ -902,7 +910,13 @@ int lb_applet_curl(lb_ctx_t *ctx, int argc, char **argv) {
         free(extra);
         return 2;
     }
-    snprintf(cur_url, sizeof(cur_url), "%s", url_arg);
+    if (strncmp(url_arg, "http://", 7) != 0 && strncmp(url_arg, "https://", 8) != 0 &&
+        strchr(url_arg, '/') && url_arg[0] != '/') {
+        /* host/path without scheme → https */
+        snprintf(cur_url, sizeof(cur_url), "https://%s", url_arg);
+    } else {
+        snprintf(cur_url, sizeof(cur_url), "%s", url_arg);
+    }
     if (remote_name) {
         const char *base = strrchr(cur_url, '/');
         outname = (base && base[1]) ? base + 1 : "index.html";
@@ -961,21 +975,57 @@ int lb_applet_curl(lb_ctx_t *ctx, int argc, char **argv) {
     }
     if (strcmp(outname, "-") == 0) {
         if (lb_write_all(ctx->fd_out, body, len) != 0) rc = 1;
-        free(body);
-        return rc;
-    }
-    if (lb_path_resolve(ctx, outname, path, sizeof(path)) != 0) {
-        free(body);
-        return 1;
-    }
-    {
-        int fd = lb_open(path, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0666);
-        if (fd < 0) {
+    } else if (strcmp(outname, "/dev/null") == 0 || strcmp(outname, "NUL") == 0 ||
+               strcmp(outname, "nul") == 0) {
+        /* discard body */
+    } else {
+        if (lb_path_resolve(ctx, outname, path, sizeof(path)) != 0) {
             free(body);
-            return fail_cmd(ctx, "curl");
+            return 1;
         }
-        if (lb_write_all(fd, body, len) != 0) rc = 1;
-        lb_close(fd);
+        {
+            int fd = lb_open(path, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0666);
+            if (fd < 0) {
+                free(body);
+                return fail_cmd(ctx, "curl");
+            }
+            if (lb_write_all(fd, body, len) != 0) rc = 1;
+            lb_close(fd);
+        }
+    }
+    if (write_fmt) {
+        const char *p = write_fmt;
+        while (*p) {
+            if (p[0] == '%' && p[1] == '{') {
+                const char *end = strchr(p + 2, '}');
+                if (end) {
+                    size_t kn = (size_t)(end - (p + 2));
+                    char key[64];
+                    char num[32];
+                    if (kn >= sizeof(key)) kn = sizeof(key) - 1;
+                    memcpy(key, p + 2, kn);
+                    key[kn] = 0;
+                    if (strcmp(key, "http_code") == 0) {
+                        snprintf(num, sizeof(num), "%d", status);
+                        lb_puts_fd(ctx->fd_out, num);
+                    } else if (strcmp(key, "size_download") == 0) {
+                        snprintf(num, sizeof(num), "%zu", len);
+                        lb_puts_fd(ctx->fd_out, num);
+                    } else if (strcmp(key, "url_effective") == 0) {
+                        lb_puts_fd(ctx->fd_out, cur_url);
+                    }
+                    p = end + 1;
+                    continue;
+                }
+            }
+            if (p[0] == '\\' && p[1] == 'n') {
+                lb_puts_fd(ctx->fd_out, "\n");
+                p += 2;
+                continue;
+            }
+            lb_write_all(ctx->fd_out, p, 1);
+            p++;
+        }
     }
     free(body);
     return rc;

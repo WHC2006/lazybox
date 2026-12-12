@@ -885,6 +885,7 @@ typedef struct {
     int xdev;
     int64_t root_dev;
     int have_root_dev;
+    int skip_action; /* short-circuit AND: evaluate but do not run side effects */
 } find_opt_t;
 
 static int find_empty(const char *real, const lb_stat_t *st) {
@@ -991,43 +992,67 @@ static int find_pred(find_opt_t *opt, find_tok_t *t) {
         return mode == want;
     }
     case FP_PRUNE:
-        opt->prune = 1;
+        if (!opt->skip_action) opt->prune = 1;
         return 1;
     case FP_DELETE:
-        opt->want_delete = 1;
+        if (!opt->skip_action) opt->want_delete = 1;
         return 1;
     case FP_LS: {
-        char line[LB_PATH_MAX + 128];
-        snprintf(line, sizeof(line), "%lld %o %d %d %lld %s\n",
-                 (long long)opt->st.ino, opt->st.mode & 07777, opt->st.nlink,
-                 opt->st.uid, (long long)opt->st.size, opt->shown);
-        lb_puts_fd(opt->ctx->fd_out, line);
+        if (!opt->skip_action) {
+            char line[LB_PATH_MAX + 128];
+            snprintf(line, sizeof(line), "%lld %o %d %d %lld %s\n",
+                     (long long)opt->st.ino, opt->st.mode & 07777, opt->st.nlink,
+                     opt->st.uid, (long long)opt->st.size, opt->shown);
+            lb_puts_fd(opt->ctx->fd_out, line);
+        }
         return 1;
     }
     case FP_PRINT:
-        lb_puts_fd(opt->ctx->fd_out, opt->shown);
-        lb_puts_fd(opt->ctx->fd_out, "\n");
+        if (!opt->skip_action) {
+            lb_puts_fd(opt->ctx->fd_out, opt->shown);
+            lb_puts_fd(opt->ctx->fd_out, "\n");
+        }
         return 1;
     case FP_PRINT0:
-        lb_puts_fd(opt->ctx->fd_out, opt->shown);
-        lb_write_all(opt->ctx->fd_out, "", 1);
+        if (!opt->skip_action) {
+            lb_puts_fd(opt->ctx->fd_out, opt->shown);
+            lb_write_all(opt->ctx->fd_out, "", 1);
+        }
         return 1;
     case FP_EXEC: {
-        char **av = calloc((size_t)t->exec_argc + 1, sizeof(char *));
-        char **owned = calloc((size_t)t->exec_argc + 1, sizeof(char *));
+        char **av;
+        char **owned;
         int i, rc;
+        if (opt->skip_action) return 1;
+        av = calloc((size_t)t->exec_argc + 1, sizeof(char *));
+        owned = calloc((size_t)t->exec_argc + 1, sizeof(char *));
         if (!av || !owned) {
             free(av);
             free(owned);
             return 0;
         }
         for (i = 0; i < t->exec_argc; i++) {
-            if (strcmp(t->exec_argv[i], "{}") == 0) {
+            const char *src = t->exec_argv[i];
+            const char *hit = strstr(src, "{}");
+            if (strcmp(src, "{}") == 0) {
                 owned[i] = malloc(strlen(opt->shown) + 1);
                 if (owned[i]) strcpy(owned[i], opt->shown);
                 av[i] = owned[i];
+            } else if (hit) {
+                size_t pre = (size_t)(hit - src);
+                size_t post = strlen(hit + 2);
+                size_t need = pre + strlen(opt->shown) + post + 1;
+                owned[i] = malloc(need);
+                if (owned[i]) {
+                    memcpy(owned[i], src, pre);
+                    memcpy(owned[i] + pre, opt->shown, strlen(opt->shown));
+                    memcpy(owned[i] + pre + strlen(opt->shown), hit + 2, post + 1);
+                    av[i] = owned[i];
+                } else {
+                    av[i] = (char *)src;
+                }
             } else {
-                av[i] = t->exec_argv[i];
+                av[i] = (char *)src;
             }
         }
         rc = lb_exec_argv(opt->ctx, t->exec_argc, av);
@@ -1064,12 +1089,19 @@ static int find_and(find_opt_t *opt, int *ip) {
     int v = find_primary(opt, ip);
     while (*ip < opt->ntok) {
         int k = opt->tok[*ip].kind;
+        int r;
         if (k == FP_OR || k == FP_RP) break;
         if (k == FP_AND) (*ip)++;
-        {
-            int r = find_primary(opt, ip);
-            v = v && r;
+        /* GNU find short-circuits: failed -name must not run -exec/-print */
+        if (!v) {
+            int saved = opt->skip_action;
+            opt->skip_action = 1;
+            (void)find_primary(opt, ip);
+            opt->skip_action = saved;
+            continue;
         }
+        r = find_primary(opt, ip);
+        v = v && r;
     }
     return v;
 }
@@ -1146,12 +1178,25 @@ static int find_walk(lb_ctx_t *ctx, const char *real, const char *shown, find_op
             int i;
             if (av && owned) {
                 for (i = 0; i < opt->exec_argc; i++) {
-                    if (strcmp(opt->exec_argv[i], "{}") == 0) {
+                    const char *src = opt->exec_argv[i];
+                    const char *hit = strstr(src, "{}");
+                    if (strcmp(src, "{}") == 0) {
                         owned[i] = malloc(strlen(shown) + 1);
                         if (owned[i]) strcpy(owned[i], shown);
                         av[i] = owned[i];
+                    } else if (hit) {
+                        size_t pre = (size_t)(hit - src);
+                        size_t post = strlen(hit + 2);
+                        size_t need = pre + strlen(shown) + post + 1;
+                        owned[i] = malloc(need);
+                        if (owned[i]) {
+                            memcpy(owned[i], src, pre);
+                            memcpy(owned[i] + pre, shown, strlen(shown));
+                            memcpy(owned[i] + pre + strlen(shown), hit + 2, post + 1);
+                            av[i] = owned[i];
+                        } else av[i] = (char *)src;
                     } else {
-                        av[i] = opt->exec_argv[i];
+                        av[i] = (char *)src;
                     }
                 }
                 lb_exec_argv(ctx, opt->exec_argc, av);

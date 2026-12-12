@@ -422,6 +422,7 @@ int lb_applet_xxd(lb_ctx_t *ctx, int argc, char **argv) {
     int reverse = 0, plain = 0, group = 2, cols = 16;
     long long limit = -1, skip = 0;
     const char *file = NULL;
+    const char *outfile = NULL;
     int i;
     size_t n = 0;
     char *data;
@@ -432,23 +433,45 @@ int lb_applet_xxd(lb_ctx_t *ctx, int argc, char **argv) {
         else if (strcmp(argv[i], "-c") == 0 && i + 1 < argc) cols = atoi(argv[++i]);
         else if (strcmp(argv[i], "-l") == 0 && i + 1 < argc) limit = atoll(argv[++i]);
         else if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) skip = atoll(argv[++i]);
-        else if (argv[i][0] != '-') file = argv[i];
+        else if (argv[i][0] != '-') {
+            if (!file) file = argv[i];
+            else if (!outfile) outfile = argv[i];
+        }
     }
     if (group <= 0) group = 2;
     if (cols <= 0) cols = 16;
     data = slurp_path_a(ctx, file, &n);
     if (!data) return 1;
     if (reverse) {
-        unsigned char *out = malloc(n + 1);
+        unsigned char *out = malloc(n / 2 + 1);
         size_t on = 0, p = 0;
+        int ofd = -1;
         if (!out) { free(data); return 1; }
         while (p < n) {
             int hi, lo;
-            while (p < n && hexval((unsigned char)data[p]) < 0) {
-                if (!plain && data[p] == ':') {
-                    while (p < n && data[p] != '\n') p++;
-                } else p++;
+            if (!plain) {
+                /* classic xxd: skip address, parse hex until ASCII pane / EOL */
+                while (p < n && data[p] != ':') p++;
+                if (p < n && data[p] == ':') p++;
+                while (p < n && (data[p] == ' ' || data[p] == '\t')) p++;
+                while (p < n && data[p] != '\n' && data[p] != '\r') {
+                    if (data[p] == ' ' || data[p] == '\t') {
+                        /* two spaces often begin the ASCII column */
+                        if (p + 1 < n && data[p + 1] == ' ') break;
+                        p++;
+                        continue;
+                    }
+                    hi = hexval((unsigned char)data[p++]);
+                    if (p >= n) break;
+                    lo = hexval((unsigned char)data[p++]);
+                    if (hi >= 0 && lo >= 0) out[on++] = (unsigned char)((hi << 4) | lo);
+                    else break;
+                }
+                while (p < n && data[p] != '\n') p++;
+                if (p < n) p++;
+                continue;
             }
+            while (p < n && hexval((unsigned char)data[p]) < 0) p++;
             if (p >= n) break;
             hi = hexval((unsigned char)data[p++]);
             while (p < n && hexval((unsigned char)data[p]) < 0) p++;
@@ -456,7 +479,24 @@ int lb_applet_xxd(lb_ctx_t *ctx, int argc, char **argv) {
             lo = hexval((unsigned char)data[p++]);
             if (hi >= 0 && lo >= 0) out[on++] = (unsigned char)((hi << 4) | lo);
         }
-        lb_write_all(ctx->fd_out, out, on);
+        if (outfile) {
+            char path[LB_PATH_MAX];
+            if (lb_path_resolve(ctx, outfile, path, sizeof(path)) != 0) {
+                free(out);
+                free(data);
+                return 1;
+            }
+            ofd = lb_open(path, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0666);
+            if (ofd < 0) {
+                free(out);
+                free(data);
+                return 1;
+            }
+            lb_write_all(ofd, out, on);
+            lb_close(ofd);
+        } else {
+            lb_write_all(ctx->fd_out, out, on);
+        }
         free(out);
         free(data);
         return 0;

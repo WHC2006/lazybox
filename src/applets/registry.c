@@ -162,6 +162,7 @@ static const lb_applet_ent_t applets[] = {
     LB_APPLET_BASIC("getopt", lb_applet_getopt)
     LB_APPLET_FULL("tree", lb_applet_tree)
     LB_APPLET_FULL("patch", lb_applet_patch)
+    LB_APPLET_FULL("zip", lb_applet_zip)
     LB_APPLET_FULL("unzip", lb_applet_unzip)
     LB_APPLET_FULL("bzip2", lb_applet_bzip2)
     LB_APPLET_FULL("bunzip2", lb_applet_bunzip2)

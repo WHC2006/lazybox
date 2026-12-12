@@ -1205,6 +1205,25 @@ int lb_applet_tar(lb_ctx_t *ctx, int argc, char **argv) {
     mbuf_t in, out;
     memset(owned, 0, sizeof(owned));
 
+    /* Traditional tar: first arg may be option letters without a leading '-' (czf). */
+    if (argc > 1 && argv[1][0] != '-') {
+        int only_opts = 1;
+        const char *o;
+        for (o = argv[1]; *o; o++) {
+            if (!strchr("cxtzjJhvpOkfCT", *o)) {
+                only_opts = 0;
+                break;
+            }
+        }
+        if (only_opts && argv[1][0] && strlen(argv[1]) < 62) {
+            char *dashed = malloc(strlen(argv[1]) + 2);
+            if (dashed) {
+                dashed[0] = '-';
+                memcpy(dashed + 1, argv[1], strlen(argv[1]) + 1);
+                argv[1] = dashed;
+            }
+        }
+    }
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (a[0] == '-' && a[1] == '-') {

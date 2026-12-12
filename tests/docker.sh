@@ -39,6 +39,10 @@ done
 # set -euo pipefail must not treat pipefail as $1 (hermit root cause).
 setout=$(docker run --rm --entrypoint /bin/sh "$image" -c 'set -euo pipefail; echo $#:$1' | tr -d '\r')
 [ "$setout" = "0:" ] || fail "set -euo pipefail [$setout]"
+
+# Real CA bundle for hermit/mbedtls (empty file → "Problem with the SSL CA cert").
+cac=$(docker run --rm --entrypoint /bin/sh "$image" -c 'wc -c < /etc/ssl/certs/ca-certificates.crt' | tr -d '\r')
+[ "$cac" -gt 1000 ] || fail "CA bundle too small [$cac]"
 echo "$out" | grep -q '/bin/\[' || fail "bin [ link [$out]"
 echo "$out" | grep -q '/sbin/init' || fail "sbin init [$out]"
 echo "$out" | grep -q '/sbin/switch_root' || fail "sbin switch_root [$out]"

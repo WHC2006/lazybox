@@ -285,6 +285,7 @@ int lb_applet_clear(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_getopt(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_tree(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_patch(lb_ctx_t *ctx, int argc, char **argv);
+int lb_applet_zip(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_unzip(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_bzip2(lb_ctx_t *ctx, int argc, char **argv);
 int lb_applet_bunzip2(lb_ctx_t *ctx, int argc, char **argv);

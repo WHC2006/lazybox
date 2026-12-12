@@ -1045,7 +1045,8 @@ static char *awk_sprintf(const char *fmt, node_t *call) {
             v_t v;
             spec[sn++] = '%';
             p++;
-            while (*p && strchr("-+ #0.", *p)) spec[sn++] = *p++;
+            /* flags are -+ #0 — do not swallow '.' (precision) as a flag */
+            while (*p && strchr("-+ #0", *p) && sn < sizeof(spec) - 2) spec[sn++] = *p++;
             while (*p && *p >= '0' && *p <= '9' && sn < sizeof(spec) - 2) spec[sn++] = *p++;
             if (*p == '.' && sn < sizeof(spec) - 2) {
                 spec[sn++] = *p++;
