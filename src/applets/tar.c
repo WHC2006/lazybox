@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "compress.h"
+#include "packio.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,21 +77,6 @@ static void arc_name(const char *in, char *out, size_t n) {
     while (w > 1 && out[w - 1] == '/') w--;
     out[w] = 0;
     if (!out[0]) snprintf(out, n, ".");
-}
-
-static int mkdir_parents(const char *path) {
-    char tmp[LB_PATH_MAX];
-    size_t i, n;
-    lb_stat_t st;
-    snprintf(tmp, sizeof(tmp), "%s", path);
-    n = strlen(tmp);
-    for (i = 1; i < n; i++) {
-        if (tmp[i] != '/' && tmp[i] != '\\') continue;
-        tmp[i] = 0;
-        if (tmp[0] && lb_stat(tmp, &st) != 0) lb_mkdir(tmp);
-        tmp[i] = '/';
-    }
-    return 0;
 }
 
 static int tar_add(lb_mbuf_t *b, lb_ctx_t *ctx, const char *fs_path, const char *name, int depth);
@@ -237,27 +223,26 @@ static int tar_add(lb_mbuf_t *b, lb_ctx_t *ctx, const char *fs_path, const char 
     }
 }
 
-/* Reject anything that would escape the target directory. */
-static int tar_safe_name(const char *name) {
-    const char *p = name;
-    if (!name[0]) return 0;
-    if (name[0] == '/' || name[0] == '\\') return 0;
-    if (name[1] == ':' && ((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z')))
-        return 0;
-    while (*p) {
-        if (p[0] == '.' && p[1] == '.' && (p[2] == 0 || p[2] == '/' || p[2] == '\\')) return 0;
-        p++;
-    }
-    return 1;
-}
-
 static int tar_to_stdout;
 static int tar_keep;
+
+static int tar_extract_root(lb_ctx_t *ctx, const char *base, char *root, size_t n) {
+    if (base && base[0]) {
+        if (lb_path_resolve(ctx, base, root, n) != 0) return -1;
+    } else if (ctx && ctx->cwd[0]) {
+        /* Shell cd updates ctx->cwd without always chdir(2); prefer logical cwd. */
+        snprintf(root, n, "%s", ctx->cwd);
+    } else if (lb_getcwd(root, n) != 0) {
+        return -1;
+    }
+    return 0;
+}
 
 static int tar_walk(lb_mbuf_t *b, lb_ctx_t *ctx, const char *base, int create, int verbose, int list,
                     const char *target) {
     size_t off = 0;
     int rc = 0;
+    char extract_root[LB_PATH_MAX];
     if (create) {
         char fs_path[LB_PATH_MAX];
         if (base && base[0]) {
@@ -270,6 +255,7 @@ static int tar_walk(lb_mbuf_t *b, lb_ctx_t *ctx, const char *base, int create, i
         if (tar_add(b, ctx, fs_path, target, 0) != 0) return -1;
         return 0;
     }
+    if (tar_extract_root(ctx, base, extract_root, sizeof(extract_root)) != 0) return -1;
     while (off + TAR_BLOCK <= b->n) {
         const unsigned char *h = b->p + off;
         char name[LB_PATH_MAX];
@@ -304,82 +290,70 @@ static int tar_walk(lb_mbuf_t *b, lb_ctx_t *ctx, const char *base, int create, i
             lb_puts_fd(ctx->fd_out, name);
             lb_puts_fd(ctx->fd_out, "\n");
         }
-        if (!tar_safe_name(name)) {
+        if (!lb_pack_safe_name(name)) {
             char line[LB_PATH_MAX + 64];
             snprintf(line, sizeof(line), "tar: skipping unsafe name '%s'\n", name);
             lb_puts_fd(ctx->fd_err, line);
             rc = 1;
         } else if (type == '5') {
             char joined[LB_PATH_MAX];
-            size_t nl = strlen(name);
-            if (base && base[0]) {
-                char root[LB_PATH_MAX];
-                if (lb_path_resolve(ctx, base, root, sizeof(root)) == 0 &&
-                    lb_path_join(root, name, joined, sizeof(joined)) != 0)
-                    joined[0] = 0;
-            } else if (lb_path_resolve(ctx, name, joined, sizeof(joined)) != 0) {
-                joined[0] = 0;
-            }
-            if (joined[0]) {
-                while (nl > 1 && joined[strlen(joined) - 1] == '/') joined[strlen(joined) - 1] = 0;
-                mkdir_parents(joined);
+            if (lb_pack_under_root(extract_root, name, joined, sizeof(joined)) == 0) {
+                while (strlen(joined) > 1 &&
+                       (joined[strlen(joined) - 1] == '/' || joined[strlen(joined) - 1] == '\\'))
+                    joined[strlen(joined) - 1] = 0;
+                lb_pack_mkdir_parents(joined);
                 lb_mkdir(joined);
                 if (tar_preserve) lb_chmod(joined, (unsigned)tar_parse_octal((const char *)h + 100, 8));
+            } else {
+                rc = 1;
             }
         } else if (type == '2') {
             char joined[LB_PATH_MAX];
-            char target[101];
-            memcpy(target, h + 157, 100);
-            target[100] = 0;
-            if (base && base[0]) {
-                char root[LB_PATH_MAX];
-                if (lb_path_resolve(ctx, base, root, sizeof(root)) == 0 &&
-                    lb_path_join(root, name, joined, sizeof(joined)) != 0)
-                    joined[0] = 0;
-            } else if (lb_path_resolve(ctx, name, joined, sizeof(joined)) != 0) {
-                joined[0] = 0;
-            }
-            if (joined[0] && !list) {
-                mkdir_parents(joined);
+            char link_target[101];
+            memcpy(link_target, h + 157, 100);
+            link_target[100] = 0;
+            if (!lb_pack_symlink_under(extract_root, name, link_target)) {
+                char line[LB_PATH_MAX + 64];
+                snprintf(line, sizeof(line), "tar: skipping unsafe symlink '%s'\n", name);
+                lb_puts_fd(ctx->fd_err, line);
+                rc = 1;
+            } else if (lb_pack_under_root(extract_root, name, joined, sizeof(joined)) == 0 && !list) {
+                lb_pack_mkdir_parents(joined);
                 lb_unlink(joined);
-                if (lb_symlink(target, joined) != 0) rc = 1;
+                if (lb_symlink(link_target, joined) != 0) rc = 1;
+            } else {
+                rc = 1;
             }
         } else if (type == '0' || type == 0) {
-            char joined[LB_PATH_MAX];
-            if (base && base[0]) {
-                char root[LB_PATH_MAX];
-                if (lb_path_resolve(ctx, base, root, sizeof(root)) == 0 &&
-                    lb_path_join(root, name, joined, sizeof(joined)) != 0)
-                    joined[0] = 0;
-            } else if (lb_path_resolve(ctx, name, joined, sizeof(joined)) != 0) {
-                joined[0] = 0;
-            }
             if (tar_to_stdout && !list) {
                 if (size > 0 && off + (size_t)size <= b->n)
                     lb_write_all_fd(ctx->fd_out, b->p + off, (size_t)size);
-            } else if (joined[0]) {
+            } else {
+                char joined[LB_PATH_MAX];
                 int fd;
                 lb_stat_t exists;
-                if (tar_keep && lb_stat(joined, &exists) == 0) {
+                if (lb_pack_under_root(extract_root, name, joined, sizeof(joined)) != 0) {
+                    rc = 1;
+                } else if (tar_keep && lb_stat(joined, &exists) == 0) {
                     if (size > 0) {
                         off += (size_t)size;
                         if (off % TAR_BLOCK) off += TAR_BLOCK - (off % TAR_BLOCK);
                     }
                     continue;
-                }
-                mkdir_parents(joined);
-                fd = lb_open(joined, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0644);
-                if (fd < 0) {
-                    char line[LB_PATH_MAX + 64];
-                    snprintf(line, sizeof(line), "tar: %s: %s\n", name, lb_last_error());
-                    lb_puts_fd(ctx->fd_err, line);
-                    rc = 1;
                 } else {
-                    if (size > 0 && off + (size_t)size <= b->n) {
-                        if (lb_write_all_fd(fd, b->p + off, (size_t)size) != 0) rc = 1;
+                    fd = lb_pack_open_under(extract_root, name, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0644);
+                    if (fd < 0) {
+                        char line[LB_PATH_MAX + 64];
+                        snprintf(line, sizeof(line), "tar: %s: refused or %s\n", name, lb_last_error());
+                        lb_puts_fd(ctx->fd_err, line);
+                        rc = 1;
+                    } else {
+                        if (size > 0 && off + (size_t)size <= b->n) {
+                            if (lb_write_all_fd(fd, b->p + off, (size_t)size) != 0) rc = 1;
+                        }
+                        lb_close(fd);
+                        if (tar_preserve) lb_chmod(joined, (unsigned)tar_parse_octal((const char *)h + 100, 8));
                     }
-                    lb_close(fd);
-                    if (tar_preserve) lb_chmod(joined, (unsigned)tar_parse_octal((const char *)h + 100, 8));
                 }
             }
         } else if (verbose) {

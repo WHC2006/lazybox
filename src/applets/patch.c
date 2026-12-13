@@ -109,6 +109,27 @@ int lb_applet_patch(lb_ctx_t *ctx, int argc, char **argv) {
         pl_free(&patch);
         return 1;
     }
+    /* Refuse path escape via +++ header or argv target (absolute / ..). */
+    if (!lb_pack_safe_name(target)) {
+        lb_puts_fd(ctx->fd_err, "patch: refusing unsafe target path\n");
+        pl_free(&patch);
+        return 1;
+    }
+    {
+        char cwd[LB_PATH_MAX], under[LB_PATH_MAX];
+        if (ctx && ctx->cwd[0])
+            snprintf(cwd, sizeof(cwd), "%s", ctx->cwd);
+        else if (lb_getcwd(cwd, sizeof(cwd)) != 0) {
+            lb_puts_fd(ctx->fd_err, "patch: refusing unsafe target path\n");
+            pl_free(&patch);
+            return 1;
+        }
+        if (lb_pack_under_root(cwd, target, under, sizeof(under)) != 0) {
+            lb_puts_fd(ctx->fd_err, "patch: refusing unsafe target path\n");
+            pl_free(&patch);
+            return 1;
+        }
+    }
     fdata = lb_pack_slurp_path(ctx, target, &fn);
     if (!fdata) {
         fdata = calloc(1, 1);

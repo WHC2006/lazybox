@@ -99,6 +99,140 @@ void lb_pack_mkdir_parents(const char *path) {
     }
 }
 
+static int path_is_sep(char c) {
+    return c == '/' || c == '\\';
+}
+
+static void path_trim_trailing_sep(char *p) {
+    size_t n;
+    if (!p || !p[0]) return;
+    n = strlen(p);
+    while (n > 1 && path_is_sep(p[n - 1])) {
+        p[--n] = 0;
+    }
+}
+
+int lb_pack_path_under(const char *root, const char *path) {
+    char rn[LB_PATH_MAX], pn[LB_PATH_MAX];
+    size_t rl;
+    if (!root || !path) return 0;
+    if (lb_path_normalize(root, rn, sizeof(rn)) != 0) return 0;
+    if (lb_path_normalize(path, pn, sizeof(pn)) != 0) return 0;
+    path_trim_trailing_sep(rn);
+    path_trim_trailing_sep(pn);
+    rl = strlen(rn);
+    if (strcmp(rn, pn) == 0) return 1;
+    if (rl == 0) return 0;
+    if (strncmp(pn, rn, rl) != 0) return 0;
+    return path_is_sep(pn[rl]);
+}
+
+int lb_pack_under_root(const char *root, const char *name, char *out, size_t outn) {
+    char joined[LB_PATH_MAX], norm[LB_PATH_MAX], rnorm[LB_PATH_MAX];
+    if (!root || !name || !out || outn == 0) return -1;
+    if (!lb_pack_safe_name(name)) return -1;
+    if (lb_path_normalize(root, rnorm, sizeof(rnorm)) != 0) return -1;
+    path_trim_trailing_sep(rnorm);
+    if (lb_path_join(rnorm, name, joined, sizeof(joined)) != 0) return -1;
+    if (lb_path_normalize(joined, norm, sizeof(norm)) != 0) return -1;
+    path_trim_trailing_sep(norm);
+    if (!lb_pack_path_under(rnorm, norm)) return -1;
+    if (strlen(norm) + 1 > outn) return -1;
+    memcpy(out, norm, strlen(norm) + 1);
+    return 0;
+}
+
+/* Resolve a symlink target relative to parent_dir; require result under root. */
+static int symlink_stays_under(const char *root, const char *parent, const char *target) {
+    char joined[LB_PATH_MAX], resolved[LB_PATH_MAX];
+    if (!target || !target[0]) return 0;
+    if (target[0] == '/' || target[0] == '\\') return 0;
+    if (target[1] == ':' && ((target[0] >= 'a' && target[0] <= 'z') ||
+                             (target[0] >= 'A' && target[0] <= 'Z')))
+        return 0;
+    if (lb_path_join(parent, target, joined, sizeof(joined)) != 0) return 0;
+    if (lb_path_normalize(joined, resolved, sizeof(resolved)) != 0) return 0;
+    return lb_pack_path_under(root, resolved);
+}
+
+int lb_pack_symlink_under(const char *root, const char *link_name, const char *target) {
+    char link_path[LB_PATH_MAX], parent[LB_PATH_MAX];
+    size_t n, i;
+    if (!root || !link_name || !target) return 0;
+    if (!lb_pack_safe_name(link_name)) return 0;
+    if (lb_pack_under_root(root, link_name, link_path, sizeof(link_path)) != 0) return 0;
+    n = strlen(link_path);
+    memcpy(parent, link_path, n + 1);
+    i = n;
+    while (i > 0 && !path_is_sep(parent[i - 1])) i--;
+    if (i == 0) {
+        snprintf(parent, sizeof(parent), "%s", root);
+    } else {
+        parent[i > 1 ? i - 1 : i] = 0;
+        if (!parent[0]) snprintf(parent, sizeof(parent), "%s", root);
+    }
+    return symlink_stays_under(root, parent, target);
+}
+
+int lb_pack_open_under(const char *root, const char *name, int flags, int mode) {
+    char rnorm[LB_PATH_MAX], cur[LB_PATH_MAX], final_path[LB_PATH_MAX];
+    char namebuf[LB_PATH_MAX];
+    char *seg, *save;
+    size_t rn;
+    lb_stat_t st;
+
+    if (!root || !name) return -1;
+    if (!lb_pack_safe_name(name)) return -1;
+    if (lb_path_normalize(root, rnorm, sizeof(rnorm)) != 0) return -1;
+    path_trim_trailing_sep(rnorm);
+    if (lb_pack_under_root(rnorm, name, final_path, sizeof(final_path)) != 0) return -1;
+
+    snprintf(namebuf, sizeof(namebuf), "%s", name);
+    snprintf(cur, sizeof(cur), "%s", rnorm);
+    rn = strlen(rnorm);
+
+    /* Walk each path segment; refuse intermediate symlinks that escape root. */
+    for (seg = strtok_r(namebuf, "/\\", &save); seg; seg = strtok_r(NULL, "/\\", &save)) {
+        int last;
+        char next[LB_PATH_MAX];
+        char *peek = save;
+        while (peek && (*peek == '/' || *peek == '\\')) peek++;
+        last = !peek || !*peek;
+
+        if (lb_path_join(cur, seg, next, sizeof(next)) != 0) return -1;
+        if (lb_lstat(next, &st) == 0 && st.is_lnk) {
+            char target[LB_PATH_MAX];
+            if (lb_readlink(next, target, sizeof(target)) != 0) return -1;
+            if (!symlink_stays_under(rnorm, cur, target)) return -1;
+            /* Intermediate link that stays under root: follow into cur for next segs. */
+            if (!last) {
+                char dest[LB_PATH_MAX];
+                if (lb_path_join(cur, target, dest, sizeof(dest)) != 0) return -1;
+                if (lb_path_normalize(dest, cur, sizeof(cur)) != 0) return -1;
+                path_trim_trailing_sep(cur);
+                if (!lb_pack_path_under(rnorm, cur)) return -1;
+                continue;
+            }
+            /* Final component is a symlink: refuse (open with NOFOLLOW instead). */
+            return -1;
+        }
+        if (!last) {
+            if (lb_lstat(next, &st) != 0) {
+                if (lb_mkdir(next) != 0) {
+                    /* race / already exists as dir is fine */
+                    if (lb_lstat(next, &st) != 0 || !st.is_dir) return -1;
+                }
+            } else if (!st.is_dir) {
+                return -1;
+            }
+            snprintf(cur, sizeof(cur), "%s", next);
+            if (strncmp(cur, rnorm, rn) != 0) return -1;
+        }
+    }
+
+    return lb_open(final_path, flags | LB_O_NOFOLLOW, mode);
+}
+
 void lb_put_u32le(unsigned char *p, uint32_t v) {
     p[0] = (unsigned char)(v & 0xff);
     p[1] = (unsigned char)((v >> 8) & 0xff);

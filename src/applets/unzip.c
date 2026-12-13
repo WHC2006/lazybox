@@ -91,8 +91,6 @@ int lb_applet_unzip(lb_ctx_t *ctx, int argc, char **argv) {
             unsigned char *plain = NULL;
             size_t plain_n = 0;
             char path[LB_PATH_MAX];
-            char joined[LB_PATH_MAX];
-            const char *use_name = name;
             if (method == 0) {
                 plain = malloc(comp ? comp : 1);
                 if (plain && comp) memcpy(plain, payload, comp);
@@ -114,32 +112,31 @@ int lb_applet_unzip(lb_ctx_t *ctx, int argc, char **argv) {
                 off += 30 + namelen + extralen + comp;
                 continue;
             }
-            if (outdir && outdir[0]) {
-                if (lb_path_join(outdir, name, joined, sizeof(joined)) != 0) {
+            {
+                char extract_root[LB_PATH_MAX];
+                const char *root_src = (outdir && outdir[0]) ? outdir : ".";
+                if (lb_path_resolve(ctx, root_src, extract_root, sizeof(extract_root)) != 0) {
                     free(plain);
                     rc = 1;
                     off += 30 + namelen + extralen + comp;
                     continue;
                 }
-                use_name = joined;
-            }
-            if (name[0] && name[strlen(name) - 1] == '/') {
-                if (lb_path_resolve(ctx, use_name, path, sizeof(path)) == 0) {
-                    lb_pack_mkdir_parents(path);
-                    lb_mkdir(path);
-                }
-            } else if (lb_path_resolve(ctx, use_name, path, sizeof(path)) == 0) {
-                int fd;
-                lb_pack_mkdir_parents(path);
-                fd = lb_open(path, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0666);
-                if (fd >= 0) {
-                    lb_write_all(fd, plain, plain_n);
-                    lb_close(fd);
+                if (name[0] && name[strlen(name) - 1] == '/') {
+                    if (lb_pack_under_root(extract_root, name, path, sizeof(path)) == 0) {
+                        lb_pack_mkdir_parents(path);
+                        lb_mkdir(path);
+                    } else {
+                        rc = 1;
+                    }
                 } else {
-                    rc = 1;
+                    int fd = lb_pack_open_under(extract_root, name, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0666);
+                    if (fd >= 0) {
+                        lb_write_all(fd, plain, plain_n);
+                        lb_close(fd);
+                    } else {
+                        rc = 1;
+                    }
                 }
-            } else {
-                rc = 1;
             }
             free(plain);
         }

@@ -55,6 +55,9 @@ int lb_open(const char *path, int flags, int mode) {
     if (flags & LB_O_CREAT) of |= O_CREAT;
     if (flags & LB_O_TRUNC) of |= O_TRUNC;
     if (flags & LB_O_APPEND) of |= O_APPEND;
+#ifdef O_NOFOLLOW
+    if (flags & LB_O_NOFOLLOW) of |= O_NOFOLLOW;
+#endif
 #ifdef O_CLOEXEC
     of |= O_CLOEXEC;
 #endif

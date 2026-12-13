@@ -16,6 +16,19 @@ int lb_pack_write_path(lb_ctx_t *ctx, const char *name, const void *data, size_t
 int lb_pack_safe_name(const char *name);
 void lb_pack_mkdir_parents(const char *path);
 
+/* Join root+name, normalize, and require the result stays under root. */
+int lb_pack_under_root(const char *root, const char *name, char *out, size_t outn);
+
+/* Create/open name under root without following escaping symlinks.
+ * Uses LB_O_NOFOLLOW on the final component when supported. */
+int lb_pack_open_under(const char *root, const char *name, int flags, int mode);
+
+/* True if path is root or a path under root (after normalize). */
+int lb_pack_path_under(const char *root, const char *path);
+
+/* True if symlink at root/link_name with target stays under root. */
+int lb_pack_symlink_under(const char *root, const char *link_name, const char *target);
+
 void lb_put_u32le(unsigned char *p, uint32_t v);
 void lb_put_u16le(unsigned char *p, uint16_t v);
 uint32_t lb_get_u32le(const unsigned char *p);

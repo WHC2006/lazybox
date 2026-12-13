@@ -18,6 +18,7 @@ extern "C" {
 #define LB_O_CREAT  4
 #define LB_O_TRUNC  8
 #define LB_O_APPEND 16
+#define LB_O_NOFOLLOW 32
 
 #define LB_S_IFDIR 0040000
 #define LB_S_IFREG 0100000

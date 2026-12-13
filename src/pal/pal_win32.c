@@ -206,6 +206,15 @@ int lb_open(const char *path, int flags, int mode) {
     int acc = flags & 3;
     (void)mode;
     if (wide_path(path, &w) != 0) return -1;
+    /* Refuse following a final-component symlink when NOFOLLOW is requested. */
+    if (flags & LB_O_NOFOLLOW) {
+        lb_stat_t st;
+        if (lb_lstat(path, &st) == 0 && st.is_lnk) {
+            free(w);
+            set_err("open would follow symlink");
+            return -1;
+        }
+    }
     if (acc == LB_O_WRONLY) access = GENERIC_WRITE;
     else if (acc == LB_O_RDWR) access = GENERIC_READ | GENERIC_WRITE;
     else access = GENERIC_READ;

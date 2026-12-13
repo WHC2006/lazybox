@@ -66,7 +66,7 @@ HOST_OBJS = $(patsubst %.c,build/%.o,$(HOST_SRC))
 WIN_OBJS = $(patsubst %.c,build-win/%.o,$(WIN_SRC))
 ANDROID_OBJS = $(patsubst %.c,build-android/%.o,$(HOST_SRC))
 
-.PHONY: all windows android clean check check-windows check-docker docker docker-multi core shell basic full check-profiles
+.PHONY: all windows android clean check check-san check-windows check-docker docker docker-multi core shell basic full check-profiles
 
 ANDROID_AR ?= $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
 
@@ -138,6 +138,7 @@ check:
 	sh tests/admin.sh ./lazybox
 	sh tests/small.sh ./lazybox
 	sh tests/pack.sh ./lazybox
+	sh tests/pack_sandbox.sh ./lazybox
 	sh tests/edit.sh ./lazybox
 	sh tests/proc.sh ./lazybox
 	sh tests/bootacct.sh ./lazybox
@@ -173,6 +174,29 @@ check-profiles:
 	sh tests/profile.sh basic ./lazybox
 	$(MAKE) PROFILE=full lazybox
 	sh tests/profile.sh full ./lazybox
+
+# Address/UB sanitizer gate (does not replace `make check`).
+SAN_CFLAGS = -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
+SAN_LDFLAGS = -fsanitize=address,undefined
+check-san:
+	$(MAKE) clean
+	$(MAKE) -j$${NPROC:-$$(nproc 2>/dev/null || echo 2)} \
+		CFLAGS='$(SAN_CFLAGS)' \
+		LDFLAGS='$(SAN_LDFLAGS)' \
+		HOST_LIBS='$(SAN_LDFLAGS) -lpthread -lm' \
+		PROFILE=full lazybox liblazybox.a
+	@export CFLAGS='$(SAN_CFLAGS)' LDFLAGS='$(SAN_LDFLAGS)' \
+		ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1; \
+	sh tests/pack.sh ./lazybox && \
+	sh tests/pack_sandbox.sh ./lazybox && \
+	sh tests/edit.sh ./lazybox && \
+	sh tests/shell.sh ./lazybox && \
+	sh tests/shellbound.sh ./lazybox && \
+	sh tests/small.sh ./lazybox && \
+	sh tests/embed.sh ./lazybox && \
+	sh tests/path.sh ./lazybox && \
+	./lazybox awk 'BEGIN{print 1}' >/dev/null
+
 
 DOCKER_IMAGE ?= lazybox:local
 DOCKER_PLATFORMS ?= linux/amd64,linux/arm64

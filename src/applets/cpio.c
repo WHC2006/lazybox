@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "cmdutil.h"
+#include "packio.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -144,22 +145,12 @@ static int read_line_fd(int fd, char *buf, size_t n) {
     return len ? 1 : 0;
 }
 
-static int ensure_parent(const char *path) {
-    char parent[LB_PATH_MAX];
-    size_t n = strlen(path);
-    size_t i;
-    if (n + 1 > sizeof(parent)) return -1;
-    memcpy(parent, path, n + 1);
-    i = n;
-    while (i > 0 && parent[i - 1] != '/' && parent[i - 1] != '\\') i--;
-    if (i > 1) {
-        parent[i - 1] = 0;
-        lb_mkdir(parent);
-    }
-    return 0;
-}
-
 static int cpio_read(lb_ctx_t *ctx, int list_only) {
+    char extract_root[LB_PATH_MAX];
+    if (ctx && ctx->cwd[0])
+        snprintf(extract_root, sizeof(extract_root), "%s", ctx->cwd);
+    else if (lb_getcwd(extract_root, sizeof(extract_root)) != 0)
+        return 1;
     for (;;) {
         char hdr[110];
         unsigned namesize, filesize, mode;
@@ -197,27 +188,43 @@ static int cpio_read(lb_ctx_t *ctx, int list_only) {
         if (list_only) {
             lb_puts_fd(ctx->fd_out, name);
             lb_puts_fd(ctx->fd_out, "\n");
-        } else if (lb_path_resolve(ctx, name, path, sizeof(path)) == 0) {
-            ensure_parent(path);
-            if ((mode & 0170000) == 0040000) {
-                lb_mkdir(path);
-            } else {
-                int fd = lb_open(path, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, mode & 0777);
-                unsigned left = filesize;
-                char buf[4096];
-                while (left) {
-                    unsigned chunk = left > sizeof(buf) ? (unsigned)sizeof(buf) : left;
-                    if (read_exact(ctx->fd_in, buf, chunk) != 0) {
-                        if (fd >= 0) lb_close(fd);
-                        free(name);
-                        return 1;
-                    }
-                    if (fd >= 0) lb_write_all(fd, buf, chunk);
-                    left -= chunk;
+        } else if (!lb_pack_safe_name(name) ||
+                   lb_pack_under_root(extract_root, name, path, sizeof(path)) != 0) {
+            /* skip payload for unsafe names */
+            unsigned left = filesize;
+            char buf[4096];
+            while (left) {
+                unsigned chunk = left > sizeof(buf) ? (unsigned)sizeof(buf) : left;
+                if (read_exact(ctx->fd_in, buf, chunk) != 0) {
+                    free(name);
+                    return 1;
                 }
-                if (fd >= 0) lb_close(fd);
-                filesize = 0;
+                left -= chunk;
             }
+            filesize = 0;
+            free(name);
+            name = NULL;
+            /* continue after padding below */
+        } else if ((mode & 0170000) == 0040000) {
+            lb_pack_mkdir_parents(path);
+            lb_mkdir(path);
+        } else {
+            int fd = lb_pack_open_under(extract_root, name, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC,
+                                        (int)(mode & 0777));
+            unsigned left = filesize;
+            char buf[4096];
+            while (left) {
+                unsigned chunk = left > sizeof(buf) ? (unsigned)sizeof(buf) : left;
+                if (read_exact(ctx->fd_in, buf, chunk) != 0) {
+                    if (fd >= 0) lb_close(fd);
+                    free(name);
+                    return 1;
+                }
+                if (fd >= 0) lb_write_all(fd, buf, chunk);
+                left -= chunk;
+            }
+            if (fd >= 0) lb_close(fd);
+            filesize = 0;
         }
         if (filesize) {
             unsigned left = filesize;
