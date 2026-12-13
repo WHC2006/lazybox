@@ -40,6 +40,8 @@ jobs:
             python
       - name: Build lazybox.exe (native MinGW)
         shell: msys2 {0}
+        env:
+          MSYS2_ARG_CONV_EXCL: "*"
         run: |
           export PATH="/ucrt64/bin:/usr/bin:$PATH"
           make -j$(nproc) WIN_CC=gcc WIN_AR=ar windows
@@ -48,8 +50,12 @@ jobs:
           nm liblazybox-win.a | grep -E 'lb_mbuf_put' >/dev/null
       - name: Portable tests on windows-latest
         shell: msys2 {0}
+        env:
+          # Prevent MSYS from rewriting / paths inside lazybox -c '...' strings.
+          MSYS2_ARG_CONV_EXCL: "*"
         run: |
           export PATH="/ucrt64/bin:/usr/bin:$PATH"
+          set -eux
           # Native exe — empty LB_RUN (do not use wine)
           export LB_RUN=
           sh tests/path.sh ./lazybox.exe
