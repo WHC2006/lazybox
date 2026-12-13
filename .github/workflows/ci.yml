@@ -1,0 +1,58 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and check
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential python3
+          make -j"$(nproc)" check
+      - name: Profiles
+        run: make check-profiles
+      - name: Refresh heatmap (sanity)
+        run: python3 tools/corpus_heatmap.py
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MSYS2 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-make
+            make
+            python
+      - name: Build lazybox.exe (native MinGW)
+        shell: msys2 {0}
+        run: |
+          export PATH="/mingw64/bin:$PATH"
+          # On MINGW64, gcc already targets Windows — use it as WIN_CC.
+          make -j$(nproc) WIN_CC=gcc WIN_AR=ar windows
+          test -f lazybox.exe
+      - name: Portable tests on windows-latest
+        shell: msys2 {0}
+        run: |
+          export PATH="/mingw64/bin:$PATH"
+          # Native exe — empty LB_RUN (do not use wine)
+          export LB_RUN=
+          sh tests/path.sh ./lazybox.exe
+          sh tests/winpath.sh ./lazybox.exe
+          sh tests/shell.sh ./lazybox.exe
+          sh tests/small.sh ./lazybox.exe
+          sh tests/corpus.sh ./lazybox.exe
+          CORPUS_WIN=1 sh tests/corpus_real.sh ./lazybox.exe

@@ -10,3 +10,7 @@ build-android/
 .profile-stamp.new
 build/
 build-win/
+tests/corpus/raw/
+
+# Unused mbedTLS 3.x tree (build uses vendor/mbedtls228)
+vendor/mbedtls/

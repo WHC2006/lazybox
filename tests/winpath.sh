@@ -2,7 +2,8 @@
 set -eu
 
 bin=${1:-./lazybox.exe}
-run=${LB_RUN:-wine}
+# Use ${LB_RUN-wine}: empty LB_RUN= means native (no wine), unset defaults to wine.
+run=${LB_RUN-wine}
 case "$bin" in
     /*) ;;
     *) bin=$(pwd)/$bin ;;

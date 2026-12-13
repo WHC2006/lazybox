@@ -6,7 +6,7 @@ WIN_CC ?= x86_64-w64-mingw32-gcc
 WIN_AR ?= x86_64-w64-mingw32-ar
 CFLAGS ?= -std=c11 -Wall -Wextra -O2 -g
 CPPFLAGS ?=
-INCLUDES = -Iinclude -Isrc -Ivendor/tre-regex
+INCLUDES = -Iinclude -Isrc -Isrc/common -Ivendor/tre-regex -Ivendor/zlib -Ivendor/mbedtls228/include
 PROFILE ?= full
 PROFILE_DEF = -DLB_PROFILE_FULL
 WITH_SHELL = 1
@@ -43,25 +43,22 @@ SHELL_SRC = src/shell/lexer.c src/shell/parser.c src/shell/expand.c \
 ifeq ($(WITH_SHELL),0)
 SHELL_SRC =
 endif
+# New applets: add src/applets/<name>.c (and register in registry.c).
+# Shared helpers: src/common/*.c — do not grow legacy *_ops.c / align_*.c.
+COMMON_SRC := $(sort $(wildcard src/common/*.c))
+APPLET_SRC := $(sort $(wildcard src/applets/*.c))
 CORE = src/path.c src/runtime.c $(SHELL_SRC) src/shell/vars.c \
-	src/applets/registry.c \
-	src/applets/fs_ops.c src/applets/text_ops.c src/applets/sys_ops.c \
-	src/applets/misc_ops.c src/applets/diff_ops.c \
-	src/applets/archive_ops.c src/applets/awk_ops.c \
-	src/applets/boot_ops.c src/applets/sys_more.c src/applets/admin_ops.c \
-	src/applets/small_ops.c src/applets/pack_ops.c src/applets/edit_ops.c \
-	src/applets/proc_ops.c src/applets/login_ops.c src/applets/acct_ops.c \
-	src/applets/disk_ops.c src/applets/net_ops.c src/applets/svc_ops.c \
-	src/applets/console_ops.c src/applets/misc_hw.c \
-	src/applets/align_new.c src/applets/align_rest.c \
-	src/applets/align_sys.c src/applets/align_net.c src/applets/codec_std.c \
-	src/applets/tls_ops.c \
-	src/applets/getopt.c
+	$(COMMON_SRC) $(APPLET_SRC)
 TRE = vendor/tre-regex/regcomp.c vendor/tre-regex/regexec.c \
 	vendor/tre-regex/regerror.c vendor/tre-regex/tre-mem.c
+ZLIB_SRC = vendor/zlib/adler32.c vendor/zlib/compress.c vendor/zlib/crc32.c \
+	vendor/zlib/deflate.c vendor/zlib/infback.c vendor/zlib/inffast.c \
+	vendor/zlib/inflate.c vendor/zlib/inftrees.c vendor/zlib/trees.c \
+	vendor/zlib/uncompr.c vendor/zlib/zutil.c
+MBEDTLS_SRC := $(sort $(wildcard vendor/mbedtls228/library/*.c))
 
-HOST_SRC = $(CORE) src/pal/pal_posix.c $(TRE)
-WIN_SRC = $(CORE) src/pal/pal_win32.c $(TRE)
+HOST_SRC = $(CORE) src/pal/pal_posix.c $(TRE) $(ZLIB_SRC) $(MBEDTLS_SRC)
+WIN_SRC = $(CORE) src/pal/pal_win32.c $(TRE) $(ZLIB_SRC) $(MBEDTLS_SRC)
 
 .PHONY: all windows android clean check check-windows check-docker docker docker-multi core shell basic full check-profiles
 
@@ -143,12 +140,21 @@ check:
 	sh tests/opts.sh ./lazybox
 	sh tests/align.sh ./lazybox
 	sh tests/corpus.sh ./lazybox
+	sh tests/corpus_real.sh ./lazybox
 
 check-windows: windows
 	LB_RUN=wine sh tests/path.sh ./lazybox.exe
 	LB_RUN=wine sh tests/winpath.sh ./lazybox.exe
 	LB_RUN=wine sh tests/shell.sh ./lazybox.exe
 	LB_RUN=wine sh tests/small.sh ./lazybox.exe
+	LB_RUN=wine CORPUS_WIN=1 sh tests/corpus.sh ./lazybox.exe
+	LB_RUN=wine CORPUS_WIN=1 sh tests/corpus_real.sh ./lazybox.exe
+
+.PHONY: corpus-fetch corpus-heatmap
+corpus-fetch:
+	sh tools/fetch_corpus.sh
+corpus-heatmap:
+	python3 tools/corpus_heatmap.py
 
 check-profiles:
 	$(MAKE) PROFILE=core lazybox
@@ -162,7 +168,7 @@ check-profiles:
 
 DOCKER_IMAGE ?= lazybox:local
 DOCKER_PLATFORMS ?= linux/amd64,linux/arm64
-LB_SRC_ID ?= $(shell cksum src/applets/boot_ops.c Dockerfile docker/rootfs/etc/init.d/rcS 2>/dev/null | cksum | awk '{print $$1}')
+LB_SRC_ID ?= $(shell cksum src/applets/boot_ops.c src/applets/tls_ops.c src/common/compress.c Dockerfile docker/rootfs/etc/init.d/rcS 2>/dev/null | cksum | awk '{print $$1}')
 docker:
 	docker build --build-arg PROFILE=$(PROFILE) --build-arg LB_SRC_ID=$(LB_SRC_ID) -t $(DOCKER_IMAGE) .
 

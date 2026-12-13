@@ -5,12 +5,15 @@ also answers to `sh`, `ls`, `grep`, `sed`, `awk`, `diff`, `tar`, `gzip` and 446
 registered names. It is layered as a platform adaptation layer (`lb_pal`), a shell
 (`lb_sh`) and in-process applets, so the same source builds for Linux, Windows
 and Android from one Makefile and can also be embedded as a library. The
-utilities are in-tree rather than wrapped: the DEFLATE codec behind `gzip`, the
-awk interpreter and the `diff` engine are its own code (only regex comes from
-vendored TRE), and `make check` runs the slice, shell and end-to-end suites on
-the host or under wine.
+utilities are in-process applets: DEFLATE/`gzip` uses vendored **zlib**, HTTPS uses
+vendored **mbedTLS**, regex uses vendored TRE; `awk` and `diff` remain in-tree.
+`make check` runs the slice, shell, corpus, and end-to-end suites on the host;
+GitHub Actions also runs a native **windows-latest** job (not wine-only).
 
-License: MIT. See [LICENSE](LICENSE). Vendored TRE keeps its own notices under `vendor/tre-regex`.
+License: MIT. See [LICENSE](LICENSE). Third-party notices: [vendor/NOTICE.md](vendor/NOTICE.md).
+Applet layout: [CONTRIBUTING.md](CONTRIBUTING.md) (one applet per `.c`, shared code in `src/common/`).
+Compatibility backlog is driven by the real-script heatmap: [tests/corpus/HEATMAP.md](tests/corpus/HEATMAP.md).
+Cold / Linux-privileged applets outside that heatmap are frozen at honest failure — deepen shell, PAL, and high-heat tools first.
 
 ## Build
 
@@ -18,7 +21,9 @@ License: MIT. See [LICENSE](LICENSE). Vendored TRE keeps its own notices under `
 make                 # lazybox and liblazybox.a
 make windows         # lazybox.exe and liblazybox-win.a via x86_64-w64-mingw32-gcc
 make android         # lazybox-android and liblazybox-android.a when the NDK is present
-make check           # slice through opts, plus align tests on the host
+make check           # host suites including tests/corpus_real.sh
+make corpus-fetch    # download raw install scripts (gitignored) for heatmap mining
+make corpus-heatmap  # regenerate tests/corpus/heatmap.json and HEATMAP.md
 make core            # smallest command set, without the shell
 make shell           # core commands plus lazyshell
 make basic           # shell plus everyday file, text, and process commands
