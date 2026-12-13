@@ -328,6 +328,29 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
             p += 2;
             continue;
         }
+        if ((*p == '<' || *p == '>') && p[1] == '(') {
+            /* Process substitution <(cmd) / >(cmd) as a single word */
+            char *text = NULL;
+            unsigned char *quoted = NULL;
+            size_t len = 0, cap = 0;
+            int depth = 1;
+            if (word_add(&text, &quoted, &len, &cap, *p, 0) != 0) goto oom;
+            p++; /* < or > */
+            if (word_add(&text, &quoted, &len, &cap, *p, 0) != 0) goto oom;
+            p++; /* ( */
+            while (*p && depth > 0) {
+                if (*p == '(') depth++;
+                else if (*p == ')') depth--;
+                if (word_add(&text, &quoted, &len, &cap, *p, 0) != 0) goto oom;
+                p++;
+            }
+            if (push_tok(out, TOK_WORD, text, quoted) != 0) {
+                free(text);
+                free(quoted);
+                goto oom;
+            }
+            continue;
+        }
         if (*p == '<') {
             if (p[1] == '<') {
                 lb_tok_kind hk = TOK_HDOC;

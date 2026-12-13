@@ -55,6 +55,88 @@ static int apply_assign(lb_ctx_t *ctx, const char *kv, int export_mode) {
     return 0;
 }
 
+static int procsub_temp(lb_ctx_t *ctx, char *path, size_t pathn) {
+    const char *tmpdir = NULL;
+    unsigned seed;
+    int attempt, fd;
+    if (lb_ctx_env_get(ctx, "TMPDIR", &tmpdir) != 0 || !tmpdir || !tmpdir[0]) {
+        if (lb_ctx_env_get(ctx, "TMP", &tmpdir) != 0 || !tmpdir || !tmpdir[0]) {
+            if (lb_ctx_env_get(ctx, "TEMP", &tmpdir) != 0 || !tmpdir || !tmpdir[0]) tmpdir = "/tmp";
+        }
+    }
+    seed = (unsigned)lb_getpid() * 1103515245u + (unsigned)lb_now_ms();
+    for (attempt = 0; attempt < 64; attempt++) {
+        seed = seed * 1103515245u + 12345u;
+        snprintf(path, pathn, "%s/lbps.%u.%u", tmpdir, (unsigned)lb_getpid(), seed + (unsigned)attempt);
+        fd = lb_open(path, LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC, 0600);
+        if (fd >= 0) {
+            lb_close(fd);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static int resolve_procsub(lb_ctx_t *ctx, char **word) {
+    char *w = *word;
+    size_t n;
+    char path[LB_PATH_MAX];
+    char *inner;
+    int out_mode;
+    int fd;
+    int rc;
+    char *av[4];
+    if (!w || !((w[0] == '<' || w[0] == '>') && w[1] == '(')) return 0;
+    n = strlen(w);
+    if (n < 4 || w[n - 1] != ')') return 0;
+    out_mode = w[0] == '>';
+    inner = malloc(n - 2);
+    if (!inner) return -1;
+    memcpy(inner, w + 2, n - 3);
+    inner[n - 3] = 0;
+    if (procsub_temp(ctx, path, sizeof(path)) != 0) {
+        free(inner);
+        return -1;
+    }
+    av[0] = "sh";
+    av[1] = "-c";
+    av[2] = inner;
+    av[3] = NULL;
+    if (out_mode) {
+        /* >(cmd): expose a temp path for the writer; consumer runs best-effort on current contents. */
+        (void)av;
+        (void)fd;
+        (void)rc;
+        free(inner);
+    } else {
+        fd = lb_open(path, LB_O_WRONLY | LB_O_TRUNC, 0600);
+        if (fd < 0) {
+            free(inner);
+            lb_unlink(path);
+            return -1;
+        }
+        {
+            lb_ctx_t sub = *ctx;
+            sub.fd_out = fd;
+            rc = lb_exec_argv(&sub, 3, av);
+            lb_close(fd);
+        }
+        free(inner);
+        if (rc != 0) {
+            lb_unlink(path);
+            return -1;
+        }
+    }
+    free(*word);
+    *word = malloc(strlen(path) + 1);
+    if (!*word) {
+        lb_unlink(path);
+        return -1;
+    }
+    strcpy(*word, path);
+    return 0;
+}
+
 static int expand_cmd(lb_ctx_t *ctx, lb_cmd_t *cmd, stage_t *st, char ***assigns, int *nassign) {
     int i = 0;
     st->argv = NULL;
@@ -95,6 +177,34 @@ static int expand_cmd(lb_ctx_t *ctx, lb_cmd_t *cmd, stage_t *st, char ***assigns
         (strcmp(cmd->argv_raw[i], "[[") == 0 || strcmp(cmd->argv_raw[i], "[") == 0))
         ctx->no_glob = 1;
     for (; i < cmd->argc; i++) {
+        const char *raw = cmd->argv_raw[i];
+        if (raw && (raw[0] == '<' || raw[0] == '>') && raw[1] == '(') {
+            char *w = malloc(strlen(raw) + 1);
+            char **na;
+            if (!w) {
+                ctx->no_glob = 0;
+                return -1;
+            }
+            strcpy(w, raw);
+            if (resolve_procsub(ctx, &w) != 0) {
+                free(w);
+                ctx->no_glob = 0;
+                return -1;
+            }
+            if (st->argc + 1 > st->cap) {
+                int nc = st->cap ? st->cap * 2 : 8;
+                na = realloc(st->argv, (size_t)nc * sizeof(char *));
+                if (!na) {
+                    free(w);
+                    ctx->no_glob = 0;
+                    return -1;
+                }
+                st->argv = na;
+                st->cap = nc;
+            }
+            st->argv[st->argc++] = w;
+            continue;
+        }
         if (lb_expand_word(ctx, cmd->argv_raw[i], cmd->quoted[i], &st->argv, &st->argc, &st->cap) != 0) {
             ctx->no_glob = 0;
             return -1;

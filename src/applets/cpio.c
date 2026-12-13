@@ -177,6 +177,11 @@ static int cpio_read(lb_ctx_t *ctx, int list_only) {
             free(name);
             return 1;
         }
+        /* newc namesize includes the trailing NUL; reject truncated/corrupt names */
+        if (name[namesize - 1] != '\0') {
+            free(name);
+            return 1;
+        }
         {
             int pad = pad4(110 + namesize);
             char z[4];

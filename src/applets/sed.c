@@ -31,9 +31,23 @@ typedef struct {
     int bad;
 } sed_state_t;
 
+static int sed_ensure(char **result, size_t *len, size_t *cap, size_t need) {
+    if (*len + need + 1 <= *cap) return 0;
+    {
+        size_t nc = *cap ? *cap : 64;
+        char *nr;
+        while (nc < *len + need + 1) nc *= 2;
+        nr = realloc(*result, nc);
+        if (!nr) return -1;
+        *result = nr;
+        *cap = nc;
+    }
+    return 0;
+}
+
 static int sed_replace(const char *line, sed_state_t *st, char **out) {
-    char *result = malloc(1);
-    size_t len = 0;
+    char *result = malloc(64);
+    size_t len = 0, cap = 64;
     const char *p = line;
     int any = 0;
     int seen = 0;
@@ -50,12 +64,10 @@ static int sed_replace(const char *line, sed_state_t *st, char **out) {
         if (m[0].rm_so < 0) break;
         {
             size_t add = (size_t)m[0].rm_so;
-            char *nr = realloc(result, len + add + strlen(st->repl) + strlen(line) + 8);
-            if (!nr) {
+            if (sed_ensure(&result, &len, &cap, add) != 0) {
                 free(result);
                 return -1;
             }
-            result = nr;
             memcpy(result + len, p, add);
             len += add;
         }
@@ -63,12 +75,10 @@ static int sed_replace(const char *line, sed_state_t *st, char **out) {
         do_rep = st->global ? (st->nth <= 1 || seen >= st->nth) : (seen == want);
         if (!do_rep) {
             size_t ml = (size_t)(m[0].rm_eo - m[0].rm_so);
-            char *nr = realloc(result, len + ml + 1);
-            if (!nr) {
+            if (sed_ensure(&result, &len, &cap, ml + 1) != 0) {
                 free(result);
                 return -1;
             }
-            result = nr;
             memcpy(result + len, p + m[0].rm_so, ml);
             len += ml;
             if (m[0].rm_eo == m[0].rm_so) {
@@ -91,49 +101,39 @@ static int sed_replace(const char *line, sed_state_t *st, char **out) {
                     int g = c - '0';
                     if (m[g].rm_so >= 0 && m[g].rm_eo >= m[g].rm_so) {
                         size_t ml = (size_t)(m[g].rm_eo - m[g].rm_so);
-                        char *nr = realloc(result, len + ml + strlen(st->repl) + 8);
-                        if (!nr) {
+                        if (sed_ensure(&result, &len, &cap, ml) != 0) {
                             free(result);
                             return -1;
                         }
-                        result = nr;
                         memcpy(result + len, p + m[g].rm_so, ml);
                         len += ml;
                     }
                 } else if (c == '&' || c == '\\') {
-                    char *nr = realloc(result, len + 2);
-                    if (!nr) {
+                    if (sed_ensure(&result, &len, &cap, 1) != 0) {
                         free(result);
                         return -1;
                     }
-                    result = nr;
                     result[len++] = c;
                 } else {
-                    char *nr = realloc(result, len + 2);
-                    if (!nr) {
+                    if (sed_ensure(&result, &len, &cap, 1) != 0) {
                         free(result);
                         return -1;
                     }
-                    result = nr;
                     result[len++] = c;
                 }
             } else if (st->repl[i] == '&') {
                 size_t ml = (size_t)(m[0].rm_eo - m[0].rm_so);
-                char *nr = realloc(result, len + ml + strlen(st->repl) + 8);
-                if (!nr) {
+                if (sed_ensure(&result, &len, &cap, ml) != 0) {
                     free(result);
                     return -1;
                 }
-                result = nr;
                 memcpy(result + len, p + m[0].rm_so, ml);
                 len += ml;
             } else {
-                char *nr = realloc(result, len + 2);
-                if (!nr) {
+                if (sed_ensure(&result, &len, &cap, 1) != 0) {
                     free(result);
                     return -1;
                 }
-                result = nr;
                 result[len++] = st->repl[i];
             }
         }
@@ -142,6 +142,10 @@ static int sed_replace(const char *line, sed_state_t *st, char **out) {
             if (p[m[0].rm_eo] == 0) {
                 p += m[0].rm_eo;
                 break;
+            }
+            if (sed_ensure(&result, &len, &cap, 1) != 0) {
+                free(result);
+                return -1;
             }
             result[len++] = p[m[0].rm_eo];
             p += m[0].rm_eo + 1;
@@ -153,12 +157,10 @@ static int sed_replace(const char *line, sed_state_t *st, char **out) {
     }
     {
         size_t rest = strlen(p);
-        char *nr = realloc(result, len + rest + 1);
-        if (!nr) {
+        if (sed_ensure(&result, &len, &cap, rest) != 0) {
             free(result);
             return -1;
         }
-        result = nr;
         memcpy(result + len, p, rest + 1);
         len += rest;
     }
@@ -584,9 +586,11 @@ int lb_applet_sed(lb_ctx_t *ctx, int argc, char **argv) {
     const char *scripts[16];
     int ns = 0;
     const char *script_file = NULL;
+    const char *backup_suffix = NULL;
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--help") == 0) {
-            lb_puts_fd(ctx->fd_out, "Usage: sed [-n] [-E|-r] [-e script] [-f file] [script] [file...]\n");
+            lb_puts_fd(ctx->fd_out,
+                       "Usage: sed [-n] [-E|-r] [-i[SUFFIX]] [-e script] [-f file] [script] [file...]\n");
             return 0;
         }
         if (strcmp(argv[i], "--regexp-extended") == 0) argv[i] = "-E";
@@ -598,8 +602,15 @@ int lb_applet_sed(lb_ctx_t *ctx, int argc, char **argv) {
         if (opt == 'n') prog.quiet = 1;
         else if (opt == 'e' && ns < 16) scripts[ns++] = g.optarg;
         else if (opt == 'f') script_file = g.optarg;
-        else if (opt == 'i') inplace = 1;
-        else if (opt == 'r' || opt == 'E') sed_extended = 1;
+        else if (opt == 'i') {
+            inplace = 1;
+            /* -iSUFFIX keeps the suffix in the same argv word */
+            if (g.optpos > 0 && g.argv[g.optind] && g.argv[g.optind][g.optpos]) {
+                backup_suffix = g.argv[g.optind] + g.optpos;
+                g.optind++;
+                g.optpos = 0;
+            }
+        } else if (opt == 'r' || opt == 'E') sed_extended = 1;
         else {
             lb_puts_fd(ctx->fd_err, "sed: invalid option\n");
             return 1;
@@ -676,7 +687,17 @@ int lb_applet_sed(lb_ctx_t *ctx, int argc, char **argv) {
             ctx->fd_out = saved;
             lb_close(fd);
             lb_close(out);
-            lb_unlink(path);
+            if (backup_suffix && backup_suffix[0]) {
+                char bak[LB_PATH_MAX];
+                if (snprintf(bak, sizeof(bak), "%s%s", path, backup_suffix) >= (int)sizeof(bak) ||
+                    lb_rename(path, bak) != 0) {
+                    lb_unlink(tmp);
+                    rc = 1;
+                    continue;
+                }
+            } else {
+                lb_unlink(path);
+            }
             if (lb_rename(tmp, path) != 0) rc = 1;
         }
         if (g.optind >= argc) rc = lb_foreach_input(ctx, argc, argv, g.optind, sed_prog_line, &prog, NULL);

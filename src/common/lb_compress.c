@@ -67,10 +67,15 @@ int lb_deflate_raw(const unsigned char *in, size_t n, lb_mbuf_t *out, int level)
 }
 
 int lb_inflate_zlib_raw(const unsigned char *in, size_t n, lb_mbuf_t *out) {
+    return lb_inflate_zlib_raw_ex(in, n, out, NULL);
+}
+
+int lb_inflate_zlib_raw_ex(const unsigned char *in, size_t n, lb_mbuf_t *out, size_t *consumed) {
     z_stream zs;
     unsigned char chunk[16384];
     int rc;
     memset(&zs, 0, sizeof(zs));
+    if (consumed) *consumed = 0;
     if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) return -1;
     zs.next_in = (Bytef *)(void *)in;
     zs.avail_in = (uInt)n;
@@ -87,6 +92,7 @@ int lb_inflate_zlib_raw(const unsigned char *in, size_t n, lb_mbuf_t *out) {
             return -1;
         }
     } while (rc != Z_STREAM_END);
+    if (consumed) *consumed = (size_t)zs.total_in;
     inflateEnd(&zs);
     return 0;
 }
@@ -141,34 +147,42 @@ int lb_gz_compress(const unsigned char *in, size_t n, lb_mbuf_t *out, int level)
 }
 
 int lb_gz_decompress(const unsigned char *in, size_t n, lb_mbuf_t *out) {
-    size_t off = 10;
-    int flags;
-    if (n < 18 || in[0] != 0x1f || in[1] != 0x8b || in[2] != 8) return -1;
-    flags = in[3];
-    if (flags & 4) { /* FEXTRA */
-        size_t xlen;
-        if (off + 2 > n) return -1;
-        xlen = (size_t)in[off] | ((size_t)in[off + 1] << 8);
-        off += 2 + xlen;
+    size_t pos = 0;
+    int any = 0;
+    while (pos + 18 <= n && in[pos] == 0x1f && in[pos + 1] == 0x8b && in[pos + 2] == 8) {
+        size_t off = pos + 10;
+        size_t raw_used = 0;
+        size_t out_before = out->n;
+        int flags = in[pos + 3];
+        if (flags & 4) { /* FEXTRA */
+            size_t xlen;
+            if (off + 2 > n) return -1;
+            xlen = (size_t)in[off] | ((size_t)in[off + 1] << 8);
+            off += 2 + xlen;
+        }
+        if (flags & 8) { /* FNAME */
+            while (off < n && in[off]) off++;
+            off++;
+        }
+        if (flags & 16) { /* FCOMMENT */
+            while (off < n && in[off]) off++;
+            off++;
+        }
+        if (flags & 2) off += 2; /* FHCRC */
+        if (off >= n) return -1;
+        if (lb_inflate_zlib_raw_ex(in + off, n - off, out, &raw_used) != 0) return -1;
+        if (off + raw_used + 8 > n) return -1;
+        {
+            size_t produced = out->n - out_before;
+            uint32_t want_crc = lb_get_u32le_c(in + off + raw_used);
+            uint32_t want_len = lb_get_u32le_c(in + off + raw_used + 4);
+            if (want_crc != lb_crc32_buf(out->p + out_before, produced)) return -1;
+            if (want_len != (uint32_t)(produced & 0xffffffffu)) return -1;
+        }
+        pos = off + raw_used + 8;
+        any = 1;
     }
-    if (flags & 8) { /* FNAME */
-        while (off < n && in[off]) off++;
-        off++;
-    }
-    if (flags & 16) { /* FCOMMENT */
-        while (off < n && in[off]) off++;
-        off++;
-    }
-    if (flags & 2) off += 2; /* FHCRC */
-    if (off + 8 > n) return -1;
-    if (lb_inflate_zlib_raw(in + off, n - off - 8, out) != 0) return -1;
-    {
-        uint32_t want_crc = lb_get_u32le_c(in + n - 8);
-        uint32_t want_len = lb_get_u32le_c(in + n - 4);
-        if (want_crc != lb_crc32_buf(out->p, out->n)) return -1;
-        if (want_len != (uint32_t)(out->n & 0xffffffffu)) return -1;
-    }
-    return 0;
+    return any ? 0 : -1;
 }
 
 int lb_inflate_raw(const unsigned char *in, size_t n, unsigned char **out, size_t *outn) {

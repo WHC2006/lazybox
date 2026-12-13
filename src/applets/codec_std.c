@@ -365,7 +365,21 @@ int lb_bz2_decode(const unsigned char *in, size_t n, unsigned char **out, size_t
             free(o.p);
             return -1;
         }
-        if (hi == 0x177245 && lo == 0x385090) break;
+        if (hi == 0x177245 && lo == 0x385090) {
+            unsigned scrc;
+            size_t pos;
+            if (bz_get(&r, 32, &scrc) != 0) {
+                free(o.p);
+                return -1;
+            }
+            (void)scrc;
+            pos = (r.bit + 7) >> 3;
+            if (pos + 4 <= n && in[pos] == 'B' && in[pos + 1] == 'Z' && in[pos + 2] == 'h') {
+                r.bit = pos * 8 + 32; /* skip next BZhX header */
+                continue;
+            }
+            break;
+        }
         if (hi != 0x314159 || lo != 0x265359) {
             free(o.p);
             return -1;
@@ -1134,6 +1148,7 @@ static size_t xz_check_size(unsigned check) {
 
 int lb_xz_decode(const unsigned char *in, size_t n, unsigned char **out, size_t *outn) {
     size_t off;
+    size_t stream_base = 0;
     buf_t o;
     if (n < 12 || in[0] != 0xfd || in[1] != '7' || in[2] != 'z' || in[3] != 'X' || in[4] != 'Z' || in[5] != 0)
         return -1;
@@ -1146,8 +1161,30 @@ int lb_xz_decode(const unsigned char *in, size_t n, unsigned char **out, size_t 
         int have_c = 0, have_u = 0;
         unsigned filter_id = 0;
         size_t data_start, data_len, pad;
-        unsigned check = in[7] & 0x0f;
-        if (in[off] == 0) break;
+        unsigned check;
+        if (in[off] == 0) {
+            /* Index starts here; locate Stream Footer (... YZ) and continue if concatenated. */
+            size_t p;
+            int more = 0;
+            for (p = off + 8; p + 2 <= n; p++) {
+                if (in[p] == 'Y' && in[p + 1] == 'Z' && p >= 10) {
+                    size_t foot = p - 10;
+                    if (foot >= off && foot + 12 <= n) {
+                        off = foot + 12;
+                        if (off + 6 <= n && in[off] == 0xfd && in[off + 1] == '7' && in[off + 2] == 'z' &&
+                            in[off + 3] == 'X' && in[off + 4] == 'Z' && in[off + 5] == 0) {
+                            stream_base = off;
+                            off += 12;
+                            more = 1;
+                        }
+                        break;
+                    }
+                }
+            }
+            if (more) continue;
+            break;
+        }
+        check = in[stream_base + 7] & 0x0f;
         hsize = ((unsigned)in[off] + 1) * 4;
         if (off + hsize > n || hsize < 8) {
             free(o.p);
@@ -1190,25 +1227,28 @@ int lb_xz_decode(const unsigned char *in, size_t n, unsigned char **out, size_t 
         data_start = off;
         if (have_c) {
             data_len = (size_t)comp_size;
-        } else {
-            /* System xz may omit Compressed Size; use Index Unpadded Size or LZMA2 EOS. */
+        } else if (filter_id == 0x21) {
+            unsigned char *tmp = NULL;
+            size_t tn = 0, consumed = 0;
+            if (lzma2_decode(in + data_start, n - data_start, &tmp, &tn, &consumed) != 0) {
+                free(o.p);
+                return -1;
+            }
+            free(tmp);
+            data_len = consumed;
+        } else if (stream_base == 0) {
+            /* System xz may omit Compressed Size; use Index Unpadded Size. */
             uint64_t unpadded = 0;
             size_t check_sz = xz_check_size(check);
             if (xz_first_unpadded(in, n, &unpadded) == 0 && unpadded > (uint64_t)hsize + check_sz) {
                 data_len = (size_t)(unpadded - (uint64_t)hsize - check_sz);
-            } else if (filter_id == 0x21) {
-                unsigned char *tmp = NULL;
-                size_t tn = 0, consumed = 0;
-                if (lzma2_decode(in + data_start, n - data_start, &tmp, &tn, &consumed) != 0) {
-                    free(o.p);
-                    return -1;
-                }
-                free(tmp);
-                data_len = consumed;
             } else {
                 free(o.p);
                 return -1;
             }
+        } else {
+            free(o.p);
+            return -1;
         }
         if (data_start + data_len > n) {
             free(o.p);

@@ -65,7 +65,7 @@ enum {
     FP_NAME, FP_INAME, FP_PATH, FP_TYPE, FP_EMPTY, FP_MINDEPTH, FP_MAXDEPTH,
     FP_REGEX, FP_MTIME, FP_MMIN, FP_SIZE, FP_NEWER, FP_PERM,
     FP_USER, FP_GROUP, FP_XDEV,
-    FP_PRUNE, FP_DELETE, FP_LS, FP_PRINT, FP_PRINT0, FP_EXEC,
+    FP_PRUNE, FP_DELETE, FP_LS, FP_PRINT, FP_PRINT0, FP_EXEC, FP_EXEC_PLUS,
     FP_AND, FP_OR, FP_NOT, FP_LP, FP_RP
 };
 
@@ -108,7 +108,44 @@ typedef struct {
     int64_t root_dev;
     int have_root_dev;
     int skip_action; /* short-circuit AND: evaluate but do not run side effects */
+    char **plus_paths;
+    int plus_n;
+    int plus_cap;
+    find_tok_t *plus_tok;
 } find_opt_t;
+
+static int find_exec_plus_flush(find_opt_t *opt) {
+    char **av;
+    char **owned;
+    int i, j, base, total, rc = 0;
+    int brace = -1;
+    if (!opt->plus_tok || opt->plus_n == 0) return 1;
+    for (i = 0; i < opt->plus_tok->exec_argc; i++) {
+        if (strcmp(opt->plus_tok->exec_argv[i], "{}") == 0) brace = i;
+    }
+    if (brace < 0) brace = opt->plus_tok->exec_argc; /* append */
+    base = opt->plus_tok->exec_argc - (brace >= 0 && brace < opt->plus_tok->exec_argc ? 1 : 0);
+    total = base + opt->plus_n;
+    av = calloc((size_t)total + 1, sizeof(char *));
+    owned = calloc((size_t)total + 1, sizeof(char *));
+    if (!av || !owned) {
+        free(av);
+        free(owned);
+        return 0;
+    }
+    j = 0;
+    for (i = 0; i < opt->plus_tok->exec_argc; i++) {
+        if (i == brace) continue;
+        av[j++] = opt->plus_tok->exec_argv[i];
+    }
+    for (i = 0; i < opt->plus_n; i++) av[j++] = opt->plus_paths[i];
+    rc = lb_exec_argv(opt->ctx, total, av);
+    for (i = 0; i < opt->plus_n; i++) free(opt->plus_paths[i]);
+    opt->plus_n = 0;
+    free(av);
+    free(owned);
+    return rc == 0;
+}
 
 static int find_empty(const char *real, const lb_stat_t *st) {
     if (st->is_dir && !st->is_lnk) {
@@ -241,6 +278,24 @@ static int find_pred(find_opt_t *opt, find_tok_t *t) {
             lb_write_all(opt->ctx->fd_out, "", 1);
         }
         return 1;
+    case FP_EXEC_PLUS: {
+        char *copy;
+        if (opt->skip_action) return 1;
+        opt->plus_tok = t;
+        if (opt->plus_n == opt->plus_cap) {
+            int nc = opt->plus_cap ? opt->plus_cap * 2 : 16;
+            char **np = realloc(opt->plus_paths, (size_t)nc * sizeof(char *));
+            if (!np) return 0;
+            opt->plus_paths = np;
+            opt->plus_cap = nc;
+        }
+        copy = malloc(strlen(opt->shown) + 1);
+        if (!copy) return 0;
+        strcpy(copy, opt->shown);
+        opt->plus_paths[opt->plus_n++] = copy;
+        if (opt->plus_n >= 32) find_exec_plus_flush(opt);
+        return 1;
+    }
     case FP_EXEC: {
         char **av;
         char **owned;
@@ -693,13 +748,16 @@ int lb_applet_find(lb_ctx_t *ctx, int argc, char **argv) {
         if (strcmp(argv[i], "-exec") == 0) {
             int start_exec = i + 1;
             int end_exec = start_exec;
-            while (end_exec < argc && strcmp(argv[end_exec], ";") != 0) end_exec++;
+            int plus = 0;
+            while (end_exec < argc && strcmp(argv[end_exec], ";") != 0 && strcmp(argv[end_exec], "+") != 0)
+                end_exec++;
             if (end_exec >= argc || end_exec == start_exec) {
-                lb_puts_fd(ctx->fd_err, "find: -exec needs a command ending with ;\n");
+                lb_puts_fd(ctx->fd_err, "find: -exec needs a command ending with ; or +\n");
                 free(opt.tok);
                 return 1;
             }
-            tok.kind = FP_EXEC;
+            plus = strcmp(argv[end_exec], "+") == 0;
+            tok.kind = plus ? FP_EXEC_PLUS : FP_EXEC;
             tok.exec_argv = argv + start_exec;
             tok.exec_argc = end_exec - start_exec;
             opt.has_action = 1;
@@ -767,7 +825,12 @@ int lb_applet_find(lb_ctx_t *ctx, int argc, char **argv) {
             }
             find_walk(ctx, real, starts[s], &opt, 0);
         }
+        if (opt.plus_n > 0) {
+            opt.ctx = ctx;
+            find_exec_plus_flush(&opt);
+        }
     }
+    free(opt.plus_paths);
     free(opt.tok);
     if (opt.re) regfree(&re);
     return 0;

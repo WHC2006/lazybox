@@ -1187,12 +1187,74 @@ static int bi_history(lb_ctx_t *ctx, int argc, char **argv) {
     return 0;
 }
 
+static int bi_declare(lb_ctx_t *ctx, int argc, char **argv) {
+    int i = 1;
+    int do_export = 0, do_readonly = 0;
+    while (i < argc && argv[i][0] == '-') {
+        const char *a = argv[i];
+        int j;
+        if (strcmp(a, "--") == 0) {
+            i++;
+            break;
+        }
+        if (strcmp(a, "-") == 0) break;
+        for (j = 1; a[j]; j++) {
+            if (a[j] == 'x') do_export = 1;
+            else if (a[j] == 'r') do_readonly = 1;
+            else if (a[j] == 'a' || a[j] == 'A' || a[j] == 'i' || a[j] == 'p' || a[j] == 'g') {
+                /* accept common flags; arrays are stored as plain scalars for now */
+            } else {
+                lb_puts_fd(ctx->fd_err, "declare: invalid option\n");
+                return 1;
+            }
+        }
+        i++;
+    }
+    if (i >= argc) {
+        for (i = 0; i < ctx->var_n; i++) {
+            lb_puts_fd(ctx->fd_out, "declare ");
+            if (ctx->vars[i].exported) lb_puts_fd(ctx->fd_out, "-x ");
+            if (ctx->vars[i].readonly) lb_puts_fd(ctx->fd_out, "-r ");
+            lb_puts_fd(ctx->fd_out, ctx->vars[i].name);
+            lb_puts_fd(ctx->fd_out, "=");
+            lb_puts_fd(ctx->fd_out, ctx->vars[i].value ? ctx->vars[i].value : "");
+            lb_puts_fd(ctx->fd_out, "\n");
+        }
+        return 0;
+    }
+    for (; i < argc; i++) {
+        char *eq = strchr(argv[i], '=');
+        char name[128];
+        size_t n;
+        if (!name_ok(argv[i])) {
+            lb_puts_fd(ctx->fd_err, "declare: invalid name\n");
+            return 1;
+        }
+        n = eq ? (size_t)(eq - argv[i]) : strlen(argv[i]);
+        if (n + 1 > sizeof(name)) return 1;
+        memcpy(name, argv[i], n);
+        name[n] = 0;
+        if (eq) {
+            if (lb_var_set(ctx, name, eq + 1, do_export ? 1 : 0) != 0) return 1;
+        } else if (do_export) {
+            if (lb_var_export(ctx, name) != 0) return 1;
+        } else {
+            const char *cur = NULL;
+            if (lb_ctx_env_get(ctx, name, &cur) != 0) {
+                if (lb_var_set(ctx, name, "", 0) != 0) return 1;
+            }
+        }
+        if (do_readonly && lb_var_readonly(ctx, name) != 0) return 1;
+    }
+    return 0;
+}
+
 static int bi_help(lb_ctx_t *ctx, int argc, char **argv) {
     static const char *names[] = {
         "cd", "pwd", "export", "unset", "true", "false", "test", "[", "sh", "exit",
         "break", "continue", "return", "shift", "set", ".", "eval", "exec", "read",
         "readonly", "wait", "trap", "umask", "getopts", "command", "alias", "unalias",
-        "jobs", "fg", "bg", "local", "source", "type", "hash",
+        "jobs", "fg", "bg", "local", "source", "type", "hash", "declare", "typeset",
         ":", "[[", "history", "help", "let", "times", "ulimit", "chdir", NULL
     };
     int i;
@@ -1387,7 +1449,7 @@ int lb_builtin_lookup(const char *name) {
         "cd", "pwd", "export", "unset", "true", "false", "test", "[", "sh", "exit",
         "break", "continue", "return", "shift", "set", ".", "eval", "exec", "read",
         "readonly", "wait", "trap", "umask", "getopts", "command", "alias", "unalias",
-        "jobs", "fg", "bg", "local", "source", "type", "hash",
+        "jobs", "fg", "bg", "local", "source", "type", "hash", "declare", "typeset",
         ":", "[[", "history", "help", "let", "times", "ulimit", "chdir",
         "ash", "bash", "hush", NULL
     };
@@ -1404,6 +1466,7 @@ int lb_builtin_run(lb_ctx_t *ctx, int argc, char **argv) {
     if (strcmp(n, "cd") == 0) return bi_cd(ctx, argc, argv);
     if (strcmp(n, "pwd") == 0) return bi_pwd(ctx, argc, argv);
     if (strcmp(n, "export") == 0) return bi_export(ctx, argc, argv);
+    if (strcmp(n, "declare") == 0 || strcmp(n, "typeset") == 0) return bi_declare(ctx, argc, argv);
     if (strcmp(n, "unset") == 0) return bi_unset(ctx, argc, argv);
     if (strcmp(n, "true") == 0) return bi_true(ctx, argc, argv);
     if (strcmp(n, "false") == 0) return bi_false(ctx, argc, argv);

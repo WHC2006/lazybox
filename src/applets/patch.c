@@ -74,6 +74,7 @@ int lb_applet_patch(lb_ctx_t *ctx, int argc, char **argv) {
     char *pdata, *fdata = NULL;
     plines_t patch, file, out;
     const char *name = NULL;
+    char tmp[LB_PATH_MAX];
     int li = 0;
     int rc = 0;
     for (i = 1; i < argc; i++) {
@@ -91,10 +92,10 @@ int lb_applet_patch(lb_ctx_t *ctx, int argc, char **argv) {
     free(pdata);
     memset(&file, 0, sizeof(file));
     memset(&out, 0, sizeof(out));
+    tmp[0] = 0;
     for (li = 0; li < patch.n; li++) {
         if (strncmp(patch.v[li], "+++ ", 4) == 0) {
             const char *p = patch.v[li] + 4;
-            char tmp[LB_PATH_MAX];
             size_t k = 0;
             while (*p == ' ') p++;
             while (*p && *p != '\t' && *p != ' ' && k + 1 < sizeof(tmp)) tmp[k++] = *p++;

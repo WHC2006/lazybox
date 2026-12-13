@@ -480,6 +480,11 @@ int lb_applet_tar(lb_ctx_t *ctx, int argc, char **argv) {
                 /* Avoid mise probes for bsdtar / busybox / GNU >= 1.31. */
                 lb_puts_fd(ctx->fd_out, "tar (lazybox) 1.22\n");
                 return 0;
+            } else if (strcmp(a, "--help") == 0) {
+                lb_puts_fd(ctx->fd_out,
+                           "Usage: tar [-ctx] [-v] [-z] [-f ARCHIVE] [-C DIR] [--exclude PATTERN]\n"
+                           "           [--strip-components N] [--no-same-owner] [FILE...]\n");
+                return 0;
             } else if (strcmp(a, "--no-same-owner") == 0 || strcmp(a, "--no-same-permissions") == 0) {
                 /* Ownership/mode restore is already a no-op; accept for installers. */
             } else if (strncmp(a, "--file=", 7) == 0) {

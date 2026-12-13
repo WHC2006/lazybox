@@ -427,7 +427,11 @@ static void n_list_add(node_t *n, node_t *child) {
 /* ------------------------------------------------------------------ parser */
 
 static tok_t *peek(void) { return &g_lex->t[g_lex->i]; }
-static tok_t *next_tok(void) { return &g_lex->t[g_lex->i++]; }
+static tok_t *next_tok(void) {
+    tok_t *t = peek();
+    if (t->kind != T_EOF) g_lex->i++;
+    return t;
+}
 static int is_op(const char *o) { return peek()->kind == T_PUNCT && strcmp(peek()->op, o) == 0; }
 static int is_kw(const char *k) {
     return peek()->kind == T_NAME && peek()->op[0] && strcmp(peek()->op, k) == 0;
@@ -1072,14 +1076,22 @@ static char *awk_sprintf(const char *fmt, node_t *call) {
                     spec[sn++] = 'c';
                     spec[sn] = 0;
                     n = (size_t)snprintf(chunk, sizeof(chunk), spec, (int)v_to_num(v));
-                } else if (conv == 'd' || conv == 'i' || conv == 'x' || conv == 'o') {
+                } else if (conv == 'd' || conv == 'i') {
                     spec[sn++] = conv;
                     spec[sn] = 0;
-                    n = (size_t)snprintf(chunk, sizeof(chunk), spec, (long long)v_to_num(v));
-                } else {
+                    n = (size_t)snprintf(chunk, sizeof(chunk), spec, (int)v_to_num(v));
+                } else if (conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o') {
+                    spec[sn++] = conv;
+                    spec[sn] = 0;
+                    n = (size_t)snprintf(chunk, sizeof(chunk), spec, (unsigned)v_to_num(v));
+                } else if (conv == 'e' || conv == 'E' || conv == 'f' || conv == 'F' ||
+                           conv == 'g' || conv == 'G') {
                     spec[sn++] = conv;
                     spec[sn] = 0;
                     n = (size_t)snprintf(chunk, sizeof(chunk), spec, v_to_num(v));
+                } else {
+                    /* never pass arbitrary conversion chars (e.g. %n) to snprintf */
+                    n = (size_t)snprintf(chunk, sizeof(chunk), "%%%c", conv);
                 }
                 v_free(&v);
             }

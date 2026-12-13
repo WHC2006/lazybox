@@ -739,15 +739,25 @@ int lb_applet_httpd(lb_ctx_t *ctx, int argc, char **argv) {
     int port = 8080;
     const char *dir = NULL;
     const char *root = NULL;
+    const char *bind_host = "127.0.0.1";
     char dirpath[LB_PATH_MAX];
+    char hostbuf[128];
     int fd, bound = 0;
     int i;
     char line[64];
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-p") == 0 && i + 1 < argc) {
-            port = atoi(argv[++i]);
-            if (i < argc && strchr(argv[i], ':')) {
-                /* port only */
+            const char *spec = argv[++i];
+            const char *colon = strrchr(spec, ':');
+            if (colon && colon > spec) {
+                size_t hn = (size_t)(colon - spec);
+                if (hn >= sizeof(hostbuf)) hn = sizeof(hostbuf) - 1;
+                memcpy(hostbuf, spec, hn);
+                hostbuf[hn] = 0;
+                bind_host = hostbuf;
+                port = atoi(colon + 1);
+            } else {
+                port = atoi(spec);
             }
         } else if (strcmp(argv[i], "-h") == 0 && i + 1 < argc) dir = argv[++i];
         else if (strcmp(argv[i], "-f") == 0) continue;
@@ -756,7 +766,7 @@ int lb_applet_httpd(lb_ctx_t *ctx, int argc, char **argv) {
         if (lb_path_resolve(ctx, dir, dirpath, sizeof(dirpath)) != 0) return 1;
         root = dir;
     }
-    fd = lb_tcp_listen("127.0.0.1", port, &bound);
+    fd = lb_tcp_listen(bind_host, port, &bound);
     if (fd < 0) return fail_cmd(ctx, "httpd");
     if (port == 0) {
         snprintf(line, sizeof(line), "%d\n", bound);
