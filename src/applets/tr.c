@@ -5,18 +5,64 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int append_range(unsigned char *out, int n, unsigned char a, unsigned char b) {
+    unsigned char c;
+    if (a > b) return n;
+    for (c = a; c <= b && n < 512; c++) out[n++] = c;
+    return n;
+}
+
+static int append_class(unsigned char *out, int n, const char *name) {
+    int c;
+    if (strcmp(name, "upper") == 0) {
+        for (c = 'A'; c <= 'Z' && n < 512; c++) out[n++] = (unsigned char)c;
+    } else if (strcmp(name, "lower") == 0) {
+        for (c = 'a'; c <= 'z' && n < 512; c++) out[n++] = (unsigned char)c;
+    } else if (strcmp(name, "digit") == 0) {
+        for (c = '0'; c <= '9' && n < 512; c++) out[n++] = (unsigned char)c;
+    } else if (strcmp(name, "space") == 0) {
+        const char *s = " \t\n\r\f\v";
+        while (*s && n < 512) out[n++] = (unsigned char)*s++;
+    } else if (strcmp(name, "alpha") == 0) {
+        for (c = 'A'; c <= 'Z' && n < 512; c++) out[n++] = (unsigned char)c;
+        for (c = 'a'; c <= 'z' && n < 512; c++) out[n++] = (unsigned char)c;
+    } else if (strcmp(name, "alnum") == 0) {
+        for (c = '0'; c <= '9' && n < 512; c++) out[n++] = (unsigned char)c;
+        for (c = 'A'; c <= 'Z' && n < 512; c++) out[n++] = (unsigned char)c;
+        for (c = 'a'; c <= 'z' && n < 512; c++) out[n++] = (unsigned char)c;
+    } else {
+        return -1;
+    }
+    return n;
+}
+
 static int expand_set(const char *spec, unsigned char *map) {
     size_t i = 0;
     int n = 0;
     unsigned char out[512];
     while (spec[i] && n < 512) {
-        if (spec[i + 1] == '-' && spec[i + 2]) {
-            unsigned char a = (unsigned char)spec[i];
-            unsigned char b = (unsigned char)spec[i + 2];
-            unsigned char c;
-            if (a <= b) {
-                for (c = a; c <= b && n < 512; c++) out[n++] = c;
+        if (spec[i] == '[' && spec[i + 1] == ':') {
+            char name[32];
+            size_t j = 0;
+            size_t k = i + 2;
+            while (spec[k] && !(spec[k] == ':' && spec[k + 1] == ']') && j + 1 < sizeof(name)) {
+                name[j++] = spec[k++];
             }
+            name[j] = 0;
+            if (spec[k] == ':' && spec[k + 1] == ']') {
+                int nn = append_class(out, n, name);
+                if (nn < 0) {
+                    /* unknown class: treat literally */
+                    out[n++] = (unsigned char)spec[i++];
+                    continue;
+                }
+                n = nn;
+                i = k + 2;
+                continue;
+            }
+        }
+        if (spec[i + 1] == '-' && spec[i + 2]) {
+            n = append_range(out, n, (unsigned char)spec[i], (unsigned char)spec[i + 2]);
             i += 3;
         } else {
             out[n++] = (unsigned char)spec[i++];

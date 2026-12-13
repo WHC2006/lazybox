@@ -64,6 +64,12 @@ int lb_applet_curl(lb_ctx_t *ctx, int argc, char **argv) {
         } else if (strcmp(a, "-o") == 0 && i + 1 < argc) {
             outname = argv[++i];
             remote_name = 0;
+        } else if (strcmp(a, "--output") == 0 && i + 1 < argc) {
+            outname = argv[++i];
+            remote_name = 0;
+        } else if (strncmp(a, "--output=", 9) == 0) {
+            outname = a + 9;
+            remote_name = 0;
         } else if (strcmp(a, "-O") == 0) {
             remote_name = 1;
         } else if (strcmp(a, "-s") == 0 || strcmp(a, "--silent") == 0) {
@@ -85,6 +91,20 @@ int lb_applet_curl(lb_ctx_t *ctx, int argc, char **argv) {
             if (retries < 0) retries = 0;
         } else if (strcmp(a, "--progress-bar") == 0 || strcmp(a, "-#") == 0) {
             /* no progress UI in scripts; accepted */
+        } else if (strcmp(a, "--compressed") == 0) {
+            /* accept but do not request/decode gzip (keeps installer bodies intact) */
+        } else if (strcmp(a, "--proto") == 0 && i + 1 < argc) {
+            i++;
+        } else if (strncmp(a, "--proto=", 8) == 0) {
+            /* ignored */
+        } else if (strcmp(a, "--tlsv1.2") == 0 || strcmp(a, "--tlsv1.3") == 0 ||
+                   strcmp(a, "--tlsv1.1") == 0 || strcmp(a, "--tlsv1.0") == 0 ||
+                   strcmp(a, "--tlsv1") == 0) {
+            /* ignored */
+        } else if (strcmp(a, "--ciphers") == 0 && i + 1 < argc) {
+            i++;
+        } else if (strncmp(a, "--ciphers=", 10) == 0) {
+            /* ignored */
         } else if ((strcmp(a, "-m") == 0 || strcmp(a, "--max-time") == 0) && i + 1 < argc) {
             timeout_ms = atoi(argv[++i]) * 1000;
         } else if (strcmp(a, "--connect-timeout") == 0 && i + 1 < argc) {

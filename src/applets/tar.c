@@ -476,16 +476,31 @@ int lb_applet_tar(lb_ctx_t *ctx, int argc, char **argv) {
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (a[0] == '-' && a[1] == '-') {
-            if (strncmp(a, "--file=", 7) == 0) archive = a + 7;
-            else if (strcmp(a, "--file") == 0 && i + 1 < argc) archive = argv[++i];
-            else if (strncmp(a, "--directory=", 12) == 0) base = a + 12;
-            else if (strcmp(a, "--directory") == 0 && i + 1 < argc) base = argv[++i];
-            else if (strcmp(a, "--gzip") == 0) gz = 1;
-            else if (strcmp(a, "--create") == 0) create = 1;
-            else if (strcmp(a, "--extract") == 0 || strcmp(a, "--get") == 0) extract = 1;
-            else if (strcmp(a, "--list") == 0) list = 1;
-            else if (strcmp(a, "--verbose") == 0) verbose = 1;
-            else if (strncmp(a, "--exclude=", 10) == 0) {
+            if (strcmp(a, "--version") == 0) {
+                /* Avoid mise probes for bsdtar / busybox / GNU >= 1.31. */
+                lb_puts_fd(ctx->fd_out, "tar (lazybox) 1.22\n");
+                return 0;
+            } else if (strcmp(a, "--no-same-owner") == 0 || strcmp(a, "--no-same-permissions") == 0) {
+                /* Ownership/mode restore is already a no-op; accept for installers. */
+            } else if (strncmp(a, "--file=", 7) == 0) {
+                archive = a + 7;
+            } else if (strcmp(a, "--file") == 0 && i + 1 < argc) {
+                archive = argv[++i];
+            } else if (strncmp(a, "--directory=", 12) == 0) {
+                base = a + 12;
+            } else if (strcmp(a, "--directory") == 0 && i + 1 < argc) {
+                base = argv[++i];
+            } else if (strcmp(a, "--gzip") == 0) {
+                gz = 1;
+            } else if (strcmp(a, "--create") == 0) {
+                create = 1;
+            } else if (strcmp(a, "--extract") == 0 || strcmp(a, "--get") == 0) {
+                extract = 1;
+            } else if (strcmp(a, "--list") == 0) {
+                list = 1;
+            } else if (strcmp(a, "--verbose") == 0) {
+                verbose = 1;
+            } else if (strncmp(a, "--exclude=", 10) == 0) {
                 if (tar_nexclude < (int)(sizeof(tar_excludes) / sizeof(tar_excludes[0])))
                     tar_excludes[tar_nexclude++] = a + 10;
             } else if (strcmp(a, "--exclude") == 0 && i + 1 < argc) {

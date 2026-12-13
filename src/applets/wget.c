@@ -17,14 +17,60 @@ int lb_applet_wget(lb_ctx_t *ctx, int argc, char **argv) {
     int fd;
     const char *base;
     long long offset = 0;
+
     for (i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-O") == 0 && i + 1 < argc) outname = argv[++i];
-        else if (strcmp(argv[i], "-q") == 0) quiet = 1;
-        else if (strcmp(argv[i], "-c") == 0) cont = 1;
-        else if (strcmp(argv[i], "-T") == 0 && i + 1 < argc) timeout_ms = atoi(argv[++i]) * 1000;
-        else if (strcmp(argv[i], "--header") == 0 && i + 1 < argc) header = argv[++i];
-        else if (strncmp(argv[i], "--header=", 9) == 0) header = argv[i] + 9;
-        else url = argv[i];
+        const char *a = argv[i];
+        if (strcmp(a, "-O") == 0 && i + 1 < argc) {
+            outname = argv[++i];
+        } else if (strcmp(a, "-q") == 0 || strcmp(a, "--quiet") == 0) {
+            quiet = 1;
+        } else if (strcmp(a, "-c") == 0) {
+            cont = 1;
+        } else if (strcmp(a, "-T") == 0 && i + 1 < argc) {
+            timeout_ms = atoi(argv[++i]) * 1000;
+        } else if (strcmp(a, "--header") == 0 && i + 1 < argc) {
+            header = argv[++i];
+        } else if (strncmp(a, "--header=", 9) == 0) {
+            header = a + 9;
+        } else if (strcmp(a, "--output-document") == 0 && i + 1 < argc) {
+            outname = argv[++i];
+        } else if (strncmp(a, "--output-document=", 18) == 0) {
+            outname = a + 18;
+        } else if (a[0] == '-' && a[1] && a[1] != '-') {
+            /* clustered shorts: -qO -, -qO-, -qO file */
+            const char *p;
+            for (p = a + 1; *p; p++) {
+                if (*p == 'q') {
+                    quiet = 1;
+                } else if (*p == 'c') {
+                    cont = 1;
+                } else if (*p == 'O') {
+                    if (p[1]) {
+                        outname = p + 1;
+                        p += strlen(p) - 1;
+                    } else if (i + 1 < argc) {
+                        outname = argv[++i];
+                    } else {
+                        lb_puts_fd(ctx->fd_err, "wget: -O needs an argument\n");
+                        return 1;
+                    }
+                } else if (*p == 'T') {
+                    if (p[1]) {
+                        timeout_ms = atoi(p + 1) * 1000;
+                        p += strlen(p) - 1;
+                    } else if (i + 1 < argc) {
+                        timeout_ms = atoi(argv[++i]) * 1000;
+                    }
+                } else {
+                    lb_puts_fd(ctx->fd_err, "wget: invalid option\n");
+                    return 1;
+                }
+            }
+        } else if (a[0] == '-') {
+            /* ignore unknown long options used by installers */
+        } else {
+            url = a;
+        }
     }
     (void)quiet;
     if (!url) {

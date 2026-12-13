@@ -51,6 +51,38 @@ $run "$bin" unzip pack.zip || fail "unzip"
 got=$($run "$bin" cat hello.txt | trim)
 [ "$got" = "payload" ] || fail "unzip content [$got]"
 
+mkdir -p unzip_d unzip_qo unzip_oqd
+$run "$bin" unzip -d unzip_d -o pack.zip || fail "unzip -d"
+got=$($run "$bin" cat unzip_d/hello.txt | trim)
+[ "$got" = "payload" ] || fail "unzip -d content [$got]"
+$run "$bin" unzip -q pack.zip -d unzip_qo || fail "unzip -q FILE -d DIR"
+got=$($run "$bin" cat unzip_qo/hello.txt | trim)
+[ "$got" = "payload" ] || fail "unzip -q -d content [$got]"
+$run "$bin" unzip -oqd unzip_oqd pack.zip || fail "unzip -oqd"
+got=$($run "$bin" cat unzip_oqd/hello.txt | trim)
+[ "$got" = "payload" ] || fail "unzip -oqd content [$got]"
+out=$($run "$bin" unzip -qt pack.zip | trim)
+echo "$out" | grep -q 'No errors detected in compressed data' || fail "unzip -qt [$out]"
+
+mkdir -p tarball/bin
+printf 'tarball-payload\n' > tarball/bin/app
+$run "$bin" tar -czf bundle.tar.gz tarball || fail "tar czf"
+out=$($run "$bin" tar --version | trim)
+echo "$out" | grep -q 'lazybox' || fail "tar --version [$out]"
+echo "$out" | grep -Eqi 'bsdtar|busybox' && fail "tar --version probe text [$out]"
+echo "$out" | grep -Eq '1\.3[1-9]|1\.[4-9]' && fail "tar --version gnu-new [$out]"
+rm -rf tarball
+$run "$bin" tar --no-same-owner -xzf bundle.tar.gz || fail "tar --no-same-owner -xzf"
+got=$($run "$bin" cat tarball/bin/app | trim)
+[ "$got" = "tarball-payload" ] || fail "tar nso content [$got]"
+
+out=$(printf 'Linux\n' | $run "$bin" tr '[:upper:]' '[:lower:]' | trim)
+[ "$out" = "linux" ] || fail "tr class upper/lower [$out]"
+out=$(printf 'a b\tc\n' | $run "$bin" tr -d '[:space:]' | trim)
+[ "$out" = "abc" ] || fail "tr -d space [$out]"
+out=$(printf 'AbC\n' | $run "$bin" tr A-Z a-z | trim)
+[ "$out" = "abc" ] || fail "tr A-Z a-z [$out]"
+
 printf 'bzip-data\n' > bz.txt
 $run "$bin" bzip2 -c bz.txt > bz.out || fail "bzip2"
 got=$($run "$bin" bunzip2 -c bz.out | trim)
