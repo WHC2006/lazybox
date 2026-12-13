@@ -72,7 +72,8 @@ elif [ "$native_win" = 1 ]; then
     host="$root_rel/embed_host.exe"
 else
     cc_bin=$(pick_cc)
-    "$cc_bin" -std=c11 -Iinclude -Isrc -Isrc/common -o "$root_rel/embed_host" tests/embed_host.c liblazybox.a -lpthread -lm
+    "$cc_bin" -std=c11 ${CFLAGS:-} -Iinclude -Isrc -Isrc/common -o "$root_rel/embed_host" \
+        tests/embed_host.c liblazybox.a ${LDFLAGS:-} -lpthread -lm
     host="$root_rel/embed_host"
 fi
 

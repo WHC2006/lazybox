@@ -424,6 +424,36 @@ static void n_list_add(node_t *n, node_t *child) {
     n->list[n->nlist++] = child;
 }
 
+/* node->str aliases lexer token strings; those are freed in lex_free. */
+static void n_free(node_t *n) {
+    int i;
+    if (!n) return;
+    n_free(n->a);
+    n_free(n->b);
+    n_free(n->c);
+    n_free(n->d);
+    for (i = 0; i < n->nlist; i++) n_free(n->list[i]);
+    free(n->list);
+    free(n);
+}
+
+static void prog_free(prog_t *p) {
+    int i;
+    if (!p) return;
+    for (i = 0; i < p->nrules; i++) n_free(p->rules[i]);
+    free(p->rules);
+    free(p);
+}
+
+static void lex_free(lex_t *L) {
+    int i;
+    if (!L) return;
+    for (i = 0; i < L->n; i++) free(L->t[i].str);
+    free(L->t);
+    L->t = NULL;
+    L->n = 0;
+}
+
 /* ------------------------------------------------------------------ parser */
 
 static tok_t *peek(void) { return &g_lex->t[g_lex->i]; }
@@ -1126,6 +1156,18 @@ typedef struct {
 static arr_t *g_arr;
 static int g_narr, g_caparr;
 
+static void arr_reset(void) {
+    int i;
+    for (i = 0; i < g_narr; i++) {
+        free(g_arr[i].name);
+        free(g_arr[i].key);
+        v_free(&g_arr[i].v);
+    }
+    free(g_arr);
+    g_arr = NULL;
+    g_narr = g_caparr = 0;
+}
+
 static arr_t *arr_find(const char *name, const char *key, int create) {
     int i;
     for (i = 0; i < g_narr; i++) {
@@ -1193,6 +1235,17 @@ void awk_add_func(const char *name, char **params, int nparams, node_t *body) {
     for (i = 0; i < nparams; i++) g_funcs[g_nfuncs].params[i] = params[i];
     g_funcs[g_nfuncs].body = body;
     g_nfuncs++;
+}
+
+static void funcs_free(void) {
+    int i;
+    for (i = 0; i < g_nfuncs; i++) {
+        free(g_funcs[i].name);
+        n_free(g_funcs[i].body);
+        /* params[] alias lexer token strings */
+        memset(&g_funcs[i], 0, sizeof(g_funcs[i]));
+    }
+    g_nfuncs = 0;
 }
 
 static ufunc_t *func_find(const char *name) {
@@ -2167,6 +2220,12 @@ int lb_applet_awk(lb_ctx_t *ctx, int argc, char **argv) {
     prog = p_program();
     if (!prog || prog->err) {
         lb_puts_fd(ctx->fd_err, "awk: syntax error in program\n");
+        funcs_free();
+        prog_free(prog);
+        lex_free(&lex);
+        fields_clear();
+        vars_reset();
+        arr_reset();
         return 2;
     }
     g_ctx = ctx;
@@ -2258,6 +2317,9 @@ int lb_applet_awk(lb_ctx_t *ctx, int argc, char **argv) {
     (void)saw_input;
     fields_clear();
     vars_reset();
-    free(lex.t);
+    arr_reset();
+    funcs_free();
+    prog_free(prog);
+    lex_free(&lex);
     return g_exit_code ? g_exit_code : rc;
 }

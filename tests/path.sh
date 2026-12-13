@@ -52,7 +52,8 @@ elif [ "$native_win" = 1 ]; then
     "$root_rel/path_unit.exe" || fail "path_unit"
 else
     cc_bin=$(pick_cc)
-    "$cc_bin" -std=c11 -Iinclude -Isrc -Isrc/common -o "$root_rel/path_unit" tests/path_unit.c liblazybox.a -lpthread -lm
+    "$cc_bin" -std=c11 ${CFLAGS:-} -Iinclude -Isrc -Isrc/common -o "$root_rel/path_unit" \
+        tests/path_unit.c liblazybox.a ${LDFLAGS:-} -lpthread -lm
     "$root_rel/path_unit" || fail "path_unit"
 fi
 
