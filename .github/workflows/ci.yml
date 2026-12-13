@@ -15,6 +15,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential python3
           make -j"$(nproc)" check
+          nm liblazybox.a | grep -E 'lb_mbuf_put' >/dev/null
       - name: Profiles
         run: make check-profiles
       - name: Refresh heatmap (sanity)
@@ -30,24 +31,25 @@ jobs:
       - name: Install MSYS2 toolchain
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-make
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-make
             make
             python
       - name: Build lazybox.exe (native MinGW)
         shell: msys2 {0}
         run: |
-          export PATH="/mingw64/bin:$PATH"
-          # On MINGW64, gcc already targets Windows — use it as WIN_CC.
+          export PATH="/ucrt64/bin:/usr/bin:$PATH"
           make -j$(nproc) WIN_CC=gcc WIN_AR=ar windows
           test -f lazybox.exe
+          test -f liblazybox-win.a
+          nm liblazybox-win.a | grep -E 'lb_mbuf_put' >/dev/null
       - name: Portable tests on windows-latest
         shell: msys2 {0}
         run: |
-          export PATH="/mingw64/bin:$PATH"
+          export PATH="/ucrt64/bin:/usr/bin:$PATH"
           # Native exe — empty LB_RUN (do not use wine)
           export LB_RUN=
           sh tests/path.sh ./lazybox.exe

@@ -37,11 +37,19 @@ echo "$err" | trim | grep -q "needs a command" || fail "missing sh -c message [$
 
 mkdir -p "$root/work/sub"
 here=$(pwd)
+native_win=0
+case "$bin" in *.exe|*.EXE) native_win=1 ;; esac
+case "$(uname -s 2>/dev/null || true)" in MINGW*|MSYS*|CYGWIN*) native_win=1 ;; esac
+
 if [ -n "$run" ]; then
-    x86_64-w64-mingw32-gcc -std=c11 -Iinclude -Isrc -o "$root/embed_host.exe" tests/embed_host.c liblazybox-win.a -static -lm -lws2_32
+    x86_64-w64-mingw32-gcc -std=c11 -Iinclude -Isrc -Isrc/common -o "$root/embed_host.exe" tests/embed_host.c liblazybox-win.a -static -lm -lws2_32
+    host="$root/embed_host.exe"
+elif [ "$native_win" = 1 ]; then
+    cc -std=c11 -Iinclude -Isrc -Isrc/common -o "$root/embed_host.exe" tests/embed_host.c liblazybox-win.a -static -lm -lws2_32 \
+        || fail "native win embed_host link"
     host="$root/embed_host.exe"
 else
-    cc -std=c11 -Iinclude -Isrc -o "$root/embed_host" tests/embed_host.c liblazybox.a -lpthread -lm
+    cc -std=c11 -Iinclude -Isrc -Isrc/common -o "$root/embed_host" tests/embed_host.c liblazybox.a -lpthread -lm
     host="$root/embed_host"
 fi
 

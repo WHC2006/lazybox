@@ -17,12 +17,22 @@ fail() {
 }
 
 here=$(pwd)
+# Wine/cross: LB_RUN set. Native MinGW/MSYS or *.exe: use win archive.
+# Otherwise host liblazybox.a.
+native_win=0
+case "$bin" in *.exe|*.EXE) native_win=1 ;; esac
+case "$(uname -s 2>/dev/null || true)" in MINGW*|MSYS*|CYGWIN*) native_win=1 ;; esac
+
 if [ -n "$run" ]; then
-    x86_64-w64-mingw32-gcc -std=c11 -Iinclude -Isrc -o "$root/path_unit.exe" tests/path_unit.c liblazybox-win.a -static -lm -lws2_32 || \
-        x86_64-w64-mingw32ucrt-gcc -std=c11 -Iinclude -Isrc -o "$root/path_unit.exe" tests/path_unit.c liblazybox-win.a -static -lm -lws2_32
+    x86_64-w64-mingw32-gcc -std=c11 -Iinclude -Isrc -Isrc/common -o "$root/path_unit.exe" tests/path_unit.c liblazybox-win.a -static -lm -lws2_32 || \
+        x86_64-w64-mingw32ucrt-gcc -std=c11 -Iinclude -Isrc -Isrc/common -o "$root/path_unit.exe" tests/path_unit.c liblazybox-win.a -static -lm -lws2_32
     $run "$root/path_unit.exe" || fail "windows path_unit"
+elif [ "$native_win" = 1 ]; then
+    cc -std=c11 -Iinclude -Isrc -Isrc/common -o "$root/path_unit.exe" tests/path_unit.c liblazybox-win.a -static -lm -lws2_32 \
+        || fail "native win path_unit link"
+    "$root/path_unit.exe" || fail "path_unit"
 else
-    cc -std=c11 -Iinclude -Isrc -o "$root/path_unit" tests/path_unit.c liblazybox.a -lpthread -lm
+    cc -std=c11 -Iinclude -Isrc -Isrc/common -o "$root/path_unit" tests/path_unit.c liblazybox.a -lpthread -lm
     "$root/path_unit" || fail "path_unit"
 fi
 

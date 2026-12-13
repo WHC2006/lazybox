@@ -60,6 +60,12 @@ MBEDTLS_SRC := $(sort $(wildcard vendor/mbedtls228/library/*.c))
 HOST_SRC = $(CORE) src/pal/pal_posix.c $(TRE) $(ZLIB_SRC) $(MBEDTLS_SRC)
 WIN_SRC = $(CORE) src/pal/pal_win32.c $(TRE) $(ZLIB_SRC) $(MBEDTLS_SRC)
 
+# Per-source objects under build*/ so basenames cannot collide (e.g. zlib
+# compress.c vs src/common/lb_compress.c).
+HOST_OBJS = $(patsubst %.c,build/%.o,$(HOST_SRC))
+WIN_OBJS = $(patsubst %.c,build-win/%.o,$(WIN_SRC))
+ANDROID_OBJS = $(patsubst %.c,build-android/%.o,$(HOST_SRC))
+
 .PHONY: all windows android clean check check-windows check-docker docker docker-multi core shell basic full check-profiles
 
 ANDROID_AR ?= $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
@@ -72,16 +78,25 @@ all: lazybox liblazybox.a
 
 FORCE:
 
+build/%.o: %.c .profile-stamp
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -c $< -o $@
+
+build-win/%.o: %.c .profile-stamp
+	@mkdir -p $(dir $@)
+	$(WIN_CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -w -c $< -o $@
+
+build-android/%.o: %.c .profile-stamp
+	@mkdir -p $(dir $@)
+	$(ANDROID_CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -c $< -o $@
+
 lazybox: $(HOST_SRC) src/main.c .profile-stamp
 	$(CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c $(SECTION_LD) $(HOST_LIBS)
 	@:
 	@# vendor warnings are expected from TRE; keep the link line simple
 
-liblazybox.a: $(HOST_SRC) .profile-stamp
-	@mkdir -p build
-	$(CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -c $(HOST_SRC)
-	$(AR) rcs $@ *.o
-	rm -f *.o
+liblazybox.a: $(HOST_OBJS)
+	$(AR) rcs $@ $(HOST_OBJS)
 
 windows: lazybox.exe liblazybox-win.a
 
@@ -89,11 +104,8 @@ lazybox.exe: $(WIN_SRC) src/main.c .profile-stamp
 	$(WIN_CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -w \
 		-o $@ $(WIN_SRC) src/main.c $(SECTION_LD) -static -lm -lws2_32
 
-liblazybox-win.a: $(WIN_SRC) .profile-stamp
-	@mkdir -p build-win
-	$(WIN_CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -c $(WIN_SRC)
-	$(WIN_AR) rcs $@ *.o
-	rm -f *.o
+liblazybox-win.a: $(WIN_OBJS)
+	$(WIN_AR) rcs $@ $(WIN_OBJS)
 
 # Newest NDK under the usual SDK locations, then the two environment
 # variables the Android tooling sets. Machine-independent on purpose.
@@ -105,12 +117,8 @@ android: lazybox-android liblazybox-android.a
 lazybox-android: $(HOST_SRC) src/main.c .profile-stamp
 	$(ANDROID_CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c $(SECTION_LD) -pthread -lm
 
-liblazybox-android.a: $(HOST_SRC) .profile-stamp
-	@mkdir -p build-android
-	$(ANDROID_CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -c $(HOST_SRC)
-	$(ANDROID_AR) rcs $@ *.o
-	rm -f *.o
-
+liblazybox-android.a: $(ANDROID_OBJS)
+	$(ANDROID_AR) rcs $@ $(ANDROID_OBJS)
 core shell basic full:
 	$(MAKE) PROFILE=$@ all
 
@@ -168,7 +176,7 @@ check-profiles:
 
 DOCKER_IMAGE ?= lazybox:local
 DOCKER_PLATFORMS ?= linux/amd64,linux/arm64
-LB_SRC_ID ?= $(shell cksum src/applets/boot_ops.c src/applets/tls_ops.c src/common/compress.c Dockerfile docker/rootfs/etc/init.d/rcS 2>/dev/null | cksum | awk '{print $$1}')
+LB_SRC_ID ?= $(shell cksum src/applets/boot_ops.c src/applets/tls_ops.c src/common/lb_compress.c Dockerfile docker/rootfs/etc/init.d/rcS 2>/dev/null | cksum | awk '{print $$1}')
 docker:
 	docker build --build-arg PROFILE=$(PROFILE) --build-arg LB_SRC_ID=$(LB_SRC_ID) -t $(DOCKER_IMAGE) .
 
