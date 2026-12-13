@@ -28,8 +28,9 @@ if [ -n "$run" ]; then
         x86_64-w64-mingw32ucrt-gcc -std=c11 -Iinclude -Isrc -Isrc/common -o "$root/path_unit.exe" tests/path_unit.c liblazybox-win.a -static -lm -lws2_32
     $run "$root/path_unit.exe" || fail "windows path_unit"
 elif [ "$native_win" = 1 ]; then
-    cc -std=c11 -Iinclude -Isrc -Isrc/common -o "$root/path_unit.exe" tests/path_unit.c liblazybox-win.a -static -lm -lws2_32 \
-        || fail "native win path_unit link"
+    if ! cc -std=c11 -Iinclude -Isrc -Isrc/common -o "$root/path_unit.exe" tests/path_unit.c liblazybox-win.a -static -lm -lws2_32; then
+        fail "native win path_unit link (cwd=$(pwd); lib=$(ls liblazybox-win.a 2>&1))"
+    fi
     "$root/path_unit.exe" || fail "path_unit"
 else
     cc -std=c11 -Iinclude -Isrc -Isrc/common -o "$root/path_unit" tests/path_unit.c liblazybox.a -lpthread -lm

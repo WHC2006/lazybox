@@ -43,7 +43,11 @@ jobs:
       - name: Build lazybox.exe (native MinGW)
         run: |
           export PATH="/ucrt64/bin:/usr/bin:$PATH"
-          cd "$GITHUB_WORKSPACE"
+          # GITHUB_WORKSPACE is a Windows path; convert for MSYS cd.
+          if command -v cygpath >/dev/null 2>&1; then
+            cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+          fi
+          pwd
           make -j$(nproc) WIN_CC=gcc WIN_AR=ar windows
           test -f lazybox.exe
           test -f liblazybox-win.a
@@ -51,26 +55,34 @@ jobs:
       - name: test path
         run: |
           export PATH="/ucrt64/bin:/usr/bin:$PATH"
-          cd "$GITHUB_WORKSPACE"
+          if command -v cygpath >/dev/null 2>&1; then
+            cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+          fi
           export LB_RUN=
           ls -la lazybox.exe liblazybox-win.a
           bash tests/path.sh ./lazybox.exe
       - name: test winpath
         run: |
           export PATH="/ucrt64/bin:/usr/bin:$PATH"
-          cd "$GITHUB_WORKSPACE"
+          if command -v cygpath >/dev/null 2>&1; then
+            cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+          fi
           export LB_RUN=
           bash tests/winpath.sh ./lazybox.exe
       - name: test shell
         run: |
           export PATH="/ucrt64/bin:/usr/bin:$PATH"
-          cd "$GITHUB_WORKSPACE"
+          if command -v cygpath >/dev/null 2>&1; then
+            cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+          fi
           export LB_RUN=
           bash tests/shell.sh ./lazybox.exe
       - name: test small corpus
         run: |
           export PATH="/ucrt64/bin:/usr/bin:$PATH"
-          cd "$GITHUB_WORKSPACE"
+          if command -v cygpath >/dev/null 2>&1; then
+            cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+          fi
           export LB_RUN=
           bash tests/small.sh ./lazybox.exe
           bash tests/corpus.sh ./lazybox.exe
