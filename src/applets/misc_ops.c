@@ -83,8 +83,8 @@ int lb_applet_uname(lb_ctx_t *ctx, int argc, char **argv) {
         const char *rel = "";
         const char *ver = "";
         const char *mach = LB_MACHINE;
-        char relbuf[128], verbuf[256], sysbuf[64], machbuf[64], nodebuf[256];
 #if !defined(_WIN32)
+        char relbuf[128], verbuf[256], sysbuf[64], machbuf[64], nodebuf[256];
         struct utsname u;
         if (uname(&u) == 0) {
             snprintf(sysbuf, sizeof(sysbuf), "%.*s", (int)sizeof(sysbuf) - 1, u.sysname);

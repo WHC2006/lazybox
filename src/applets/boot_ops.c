@@ -929,6 +929,7 @@ static int parse_inittab(const char *text, init_ent_t **ents, int *n, int *cap) 
     return 0;
 }
 
+#if !defined(_WIN32)
 static void run_action_cmds(const char *self, init_ent_t *ents, int n, const char *action) {
     int i;
     for (i = 0; i < n; i++) {
@@ -938,6 +939,7 @@ static void run_action_cmds(const char *self, init_ent_t *ents, int n, const cha
         if (start_proc_field(self, ents[i].cmd, &pid) == 0) wait_pid_done(pid);
     }
 }
+#endif
 
 static void init_try_open_tty(const char *id) {
 #if !defined(_WIN32)
@@ -960,20 +962,16 @@ static void init_try_open_tty(const char *id) {
 #endif
 }
 
+#if !defined(_WIN32)
 static void init_try_reboot_or_exit(int action) {
     lb_sync();
     if (lb_reboot(action) == 0) return;
-#if !defined(_WIN32)
     _exit(0);
-#else
-    exit(0);
-#endif
 }
 
 static int init_reap_main(int main_pid, int wait_slices, int fallback) {
     int st = 0;
     int i;
-#if !defined(_WIN32)
     for (i = 0; i < wait_slices; i++) {
         pid_t p = waitpid(main_pid, &st, WNOHANG);
         if (p == main_pid) {
@@ -985,13 +983,9 @@ static int init_reap_main(int main_pid, int wait_slices, int fallback) {
     }
     lb_kill(main_pid, SIGKILL);
     waitpid(main_pid, &st, 0);
-#else
-    (void)i;
-    (void)wait_slices;
-    (void)main_pid;
-#endif
     return fallback;
 }
+#endif
 
 static int init_supervise_cmd(lb_ctx_t *ctx, const char *self, int argc, char **argv) {
     lb_proc_t proc;
@@ -1049,6 +1043,7 @@ static void init_write_runlevel(char prev, char cur) {
     lb_close(fd);
 }
 
+#if !defined(_WIN32)
 static int init_read_runlevel_req(char *out) {
     char buf[8];
     int fd, n;
@@ -1064,6 +1059,7 @@ static int init_read_runlevel_req(char *out) {
     *out = (buf[0] == 's') ? 'S' : buf[0];
     return 0;
 }
+#endif
 
 static int init_action_meta(const char *act) {
     return strcmp(act, "ctrlaltdel") == 0 || strcmp(act, "shutdown") == 0 ||
@@ -1071,10 +1067,10 @@ static int init_action_meta(const char *act) {
            strcmp(act, "off") == 0;
 }
 
+#if !defined(_WIN32)
 static void init_stop_pid(int pid) {
     int st = 0, i;
     if (pid <= 0) return;
-#if !defined(_WIN32)
     lb_kill(pid, SIGTERM);
     for (i = 0; i < 20; i++) {
         pid_t p = waitpid(pid, &st, WNOHANG);
@@ -1083,11 +1079,8 @@ static void init_stop_pid(int pid) {
     }
     lb_kill(pid, SIGKILL);
     waitpid(pid, &st, 0);
-#else
-    (void)st;
-    (void)i;
-#endif
 }
+#endif
 
 static void init_start_ent(lb_ctx_t *ctx, const char *self, init_ent_t *e, int allow_ask) {
     int pid = 0;
@@ -1114,6 +1107,7 @@ static void init_start_ent(lb_ctx_t *ctx, const char *self, init_ent_t *e, int a
     }
 }
 
+#if !defined(_WIN32)
 static void init_apply_runlevel(lb_ctx_t *ctx, const char *self, init_ent_t *ents, int n,
                                char *prev, char *cur, char neu) {
     int i;
@@ -1206,6 +1200,7 @@ static int init_reload_inittab(lb_ctx_t *ctx, const char *self, init_ent_t **ent
     }
     return 0;
 }
+#endif /* !_WIN32 */
 
 static int init_inittab_loop(lb_ctx_t *ctx, const char *self, init_ent_t **ents_io, int *n_io,
                             int *cap_io) {
@@ -1216,6 +1211,7 @@ static int init_inittab_loop(lb_ctx_t *ctx, const char *self, init_ent_t **ents_
     int i;
     int shell_pid = 0;
     int shell_mode = 0;
+    (void)cap_io;
 
     for (i = 0; i < n; i++) {
         if (strcmp(ents[i].action, "initdefault") == 0 && ents[i].runlevels[0]) {
@@ -1309,6 +1305,7 @@ static int init_inittab_loop(lb_ctx_t *ctx, const char *self, init_ent_t **ents_
             }
         }
     }
+    return 0; /* unreachable: supervise forever */
 }
 
 static int init_request_runlevel(lb_ctx_t *ctx, char level) {

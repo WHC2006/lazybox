@@ -7,7 +7,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef _WIN32
 extern char **environ;
+#else
+/* MinGW provides environ via dllimport; do not redeclare. */
+#endif
 
 /* A small awk: fields, arithmetic, comparisons, regex match, string
  * functions, if/while/for, print/printf, BEGIN/END rules, arrays,
@@ -2140,9 +2144,8 @@ int lb_applet_awk(lb_ctx_t *ctx, int argc, char **argv) {
             continue;
         }
         if (strcmp(a, "-v") == 0 && i + 1 < argc) {
-            char *eq;
             const char *as = argv[++i];
-            eq = strchr(as, '=');
+            const char *eq = strchr(as, '=');
             if (eq) {
                 char name[128];
                 size_t ln = (size_t)(eq - as);

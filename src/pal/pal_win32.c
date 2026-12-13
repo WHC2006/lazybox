@@ -25,8 +25,9 @@ struct lb_thread {
 
 static CRITICAL_SECTION spawn_cs;
 static int spawn_cs_ready;
-static __declspec(thread) char errbuf[160];
-static __declspec(thread) int spawn_missing;
+/* C11 TLS — avoid MinGW warning that __declspec(thread) is ignored. */
+static _Thread_local char errbuf[160];
+static _Thread_local int spawn_missing;
 
 static void set_err(const char *msg) {
     snprintf(errbuf, sizeof(errbuf), "%s", msg ? msg : "error");
