@@ -311,13 +311,35 @@ static int apply_redirs(lb_ctx_t *ctx, lb_cmd_t *cmd, stage_t *st) {
     for (i = 0; i < cmd->nrd; i++) {
         lb_redir_t *rd = &cmd->rds[i];
         int fd;
-        if (rd->kind == RD_HDOC) {
+        if (rd->kind == RD_HDOC || rd->kind == RD_HSTR) {
             int p[2];
-            char *body = rd->hdoc ? rd->hdoc : "";
+            char *body;
             char *exp = NULL;
-            if (rd->hdoc_expand) {
-                exp = lb_expand_hdoc(ctx, body);
-                if (exp) body = exp;
+            char *owned = NULL;
+            if (rd->kind == RD_HSTR) {
+                const char *raw = rd->target ? rd->target : "";
+                exp = lb_expand_quoted(ctx, raw, rd->quoted);
+                body = exp ? exp : (char *)raw;
+                {
+                    size_t n = strlen(body);
+                    owned = malloc(n + 2);
+                    if (!owned) {
+                        free(exp);
+                        return -1;
+                    }
+                    memcpy(owned, body, n);
+                    owned[n] = '\n';
+                    owned[n + 1] = 0;
+                    free(exp);
+                    exp = owned;
+                    body = owned;
+                }
+            } else {
+                body = rd->hdoc ? rd->hdoc : "";
+                if (rd->hdoc_expand) {
+                    exp = lb_expand_hdoc(ctx, body);
+                    if (exp) body = exp;
+                }
             }
             if (lb_pipe(p) != 0) {
                 free(exp);

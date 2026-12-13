@@ -885,8 +885,13 @@ static prog_t *p_program(void) {
     if (!p) return NULL;
     while (!at_end()) {
         node_t *r = n_new(N_RULE);
+        if (!r) {
+            p->err = 1;
+            break;
+        }
         if (is_op(";")) {
             next_tok();
+            n_free(r);
             continue;
         }
         if (is_kw("function")) {
@@ -906,7 +911,9 @@ static prog_t *p_program(void) {
             if (is_op(")")) next_tok();
             body = p_block();
             if (fname) awk_add_func(fname, params, np, body);
-            free(r);
+            else n_free(body);
+            n_free(r);
+            if (g_lex->err) break;
             continue;
         }
         if (is_kw("BEGIN")) {
@@ -924,15 +931,23 @@ static prog_t *p_program(void) {
             if (is_op("{")) r->b = p_block();
             if (is_op(";")) next_tok();
         }
-        if (g_lex->err) break;
+        if (g_lex->err) {
+            /* Partial rule not yet owned by p->rules — free it here. */
+            n_free(r);
+            break;
+        }
         {
             node_t **nr = realloc(p->rules, (size_t)(p->nrules + 1) * sizeof(node_t *));
-            if (!nr) break;
+            if (!nr) {
+                n_free(r);
+                p->err = 1;
+                break;
+            }
             p->rules = nr;
             p->rules[p->nrules++] = r;
         }
     }
-    p->err = g_lex->err;
+    p->err = g_lex->err || p->err;
     return p;
 }
 

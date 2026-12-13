@@ -56,6 +56,7 @@ typedef enum {
     RD_ERR_TO_OUT,
     RD_AND_OUT, /* &> / >& file: stdout+stderr to same file */
     RD_HDOC,
+    RD_HSTR, /* <<< word — expand via target+quoted, then feed as stdin */
     RD_DUP,
     RD_FD
 } lb_rd_kind;
@@ -159,6 +160,8 @@ int lb_expand_word(lb_ctx_t *ctx, const char *text, const unsigned char *quoted,
                    char ***outv, int *outn, int *outcap);
 int lb_expand_assign(lb_ctx_t *ctx, const char *text, const unsigned char *quoted, char **out);
 char *lb_expand_hdoc(lb_ctx_t *ctx, const char *text);
+/* Expand with the word's quote mask (no IFS field split). Caller frees. */
+char *lb_expand_quoted(lb_ctx_t *ctx, const char *text, const unsigned char *quoted);
 
 int lb_glob_match(const char *pat, const unsigned char *quoted, const char *name);
 int lb_pat_match(const char *pat, const char *name);

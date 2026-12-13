@@ -127,6 +127,13 @@ echo "$got" | grep -q err || fail "&> missing stderr [$got]"
 # <<< here-string
 out=$($run "$bin" -c "cat <<< 'hello'" | trim)
 [ "$out" = "hello" ] || fail "here-string [$out]"
+# double-quoted / bare here-string expand; single-quoted does not
+out=$($run "$bin" -c 'x=world; cat <<< "hello $x"' | trim)
+[ "$out" = "hello world" ] || fail "here-string expand dq [$out]"
+out=$($run "$bin" -c 'x=world; cat <<< hello_$x' | trim)
+[ "$out" = "hello_world" ] || fail "here-string expand bare [$out]"
+out=$($run "$bin" -c "x=world; cat <<< 'hello \$x'" | trim)
+[ "$out" = 'hello $x' ] || fail "here-string noexpand sq [$out]"
 
 # $'...' ANSI-C quoting (\\ so the outer shell keeps \t / \x for lazybox)
 out=$($run "$bin" -c "printf %s \$'x\\ty'" | trim)

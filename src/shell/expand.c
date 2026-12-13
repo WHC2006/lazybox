@@ -1809,3 +1809,24 @@ char *lb_expand_hdoc(lb_ctx_t *ctx, const char *text) {
     free(eb.quoted);
     return eb.text;
 }
+
+char *lb_expand_quoted(lb_ctx_t *ctx, const char *text, const unsigned char *quoted) {
+    ebuf_t eb;
+    unsigned char *q = NULL;
+    size_t n;
+    if (!text) text = "";
+    n = strlen(text);
+    if (!quoted) {
+        q = calloc(n + 1, 1);
+        if (!q) return NULL;
+        quoted = q;
+    }
+    ctx->expand_error = 0;
+    if (expand_vars(ctx, text, quoted, &eb) != 0) {
+        free(q);
+        return NULL;
+    }
+    free(q);
+    free(eb.quoted);
+    return eb.text;
+}

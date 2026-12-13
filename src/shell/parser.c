@@ -291,33 +291,19 @@ static int parse_redir(parse_t *ps, lb_cmd_t *c) {
         return 1;
     }
     if (k == TOK_HSTR) {
-        lb_redir_t *rd;
-        char *word, *body;
-        size_t n;
+        char *t;
+        unsigned char *q;
         if (ps->i + 1 >= ps->toks->n || ps->toks->toks[ps->i + 1].kind != TOK_WORD) {
             fail(ps, "syntax error near redirection");
             return -1;
         }
-        word = ps->toks->toks[ps->i + 1].text ? ps->toks->toks[ps->i + 1].text : "";
-        n = strlen(word);
-        body = malloc(n + 2);
-        if (!body) return -1;
-        memcpy(body, word, n);
-        body[n] = '\n';
-        body[n + 1] = 0;
-        if (cmd_add_redir(c, RD_HDOC, NULL, NULL) != 0) {
-            free(body);
+        /* Keep text+quote mask; expand at apply time (double/unquoted expand, single does not). */
+        t = dup_bytes(ps->toks->toks[ps->i + 1].text);
+        q = dup_q(ps->toks->toks[ps->i + 1].quoted, ps->toks->toks[ps->i + 1].text);
+        if (!t || !q || cmd_add_redir(c, RD_HSTR, t, q) != 0) {
+            free(t);
+            free(q);
             return -1;
-        }
-        rd = &c->rds[c->nrd - 1];
-        rd->hdoc = body;
-        rd->hdoc_strip = 0;
-        rd->hdoc_expand = 1;
-        if (ps->toks->toks[ps->i + 1].quoted) {
-            size_t qi;
-            for (qi = 0; ps->toks->toks[ps->i + 1].text && ps->toks->toks[ps->i + 1].text[qi]; qi++) {
-                if (ps->toks->toks[ps->i + 1].quoted[qi]) rd->hdoc_expand = 0;
-            }
         }
         ps->i += 2;
         return 1;
