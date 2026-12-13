@@ -389,7 +389,10 @@ int lb_applet_mktemp(lb_ctx_t *ctx, int argc, char **argv) {
             if (fd < 0) continue;
             lb_close(fd);
         }
-        lb_puts_fd(ctx->fd_out, shown);
+        /* Print the resolved path that was actually created. On Windows,
+         * templates like /tmp/fooXXXXXX bind to a drive root; printing the
+         * unresolved form breaks host shells (MSYS /tmp ≠ D:/tmp). */
+        lb_puts_fd(ctx->fd_out, path);
         lb_puts_fd(ctx->fd_out, "\n");
         return 0;
     }

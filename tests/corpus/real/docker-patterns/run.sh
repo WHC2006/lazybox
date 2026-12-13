@@ -6,22 +6,27 @@ bin=${LB_BIN:?}
 run=${LB_RUN:-}
 trim() { tr -d '\r'; }
 
-root=$($run "$bin" mktemp -d | trim)
+# Keep all path ops inside lazybox so Windows drive-resolved mktemp paths
+# stay consistent (MSYS /tmp ≠ D:/tmp; wine Z:/tmp ≠ host /tmp).
+$run "$bin" sh -c '
+set -e
+root=$(mktemp -d)
 cd "$root"
 mkdir -p tree/bin
-echo hello > tree/bin/app
-echo 'v1.0.0' > tree/VERSION
-
-$run "$bin" tar -czf bundle.tar.gz tree || { echo "docker-patterns: tar czf" >&2; exit 1; }
+printf hello > tree/bin/app
+printf "v1.0.0\n" > tree/VERSION
+tar -czf bundle.tar.gz tree
 rm -rf tree
-$run "$bin" tar -xzf bundle.tar.gz || { echo "docker-patterns: tar xzf" >&2; exit 1; }
-[ -f tree/bin/app ] || { echo "docker-patterns: missing app" >&2; exit 1; }
-out=$(cat tree/bin/app | trim)
-[ "$out" = "hello" ] || { echo "docker-patterns: content [$out]" >&2; exit 1; }
+tar -xzf bundle.tar.gz
+test -f tree/bin/app
+got=$(cat tree/bin/app)
+test "$got" = "hello"
+cd /
+rm -rf "$root"
+echo docker-ok
+' | trim | grep -q docker-ok || { echo "docker-patterns: tar roundtrip" >&2; exit 1; }
 
 out=$(printf 'alpha\nbeta\n' | $run "$bin" grep -E '^(al|be)' | trim | head -n1)
 [ "$out" = "alpha" ] || { echo "docker-patterns: grep -E [$out]" >&2; exit 1; }
 
-cd /
-rm -rf "$root"
 echo "docker-patterns ok"

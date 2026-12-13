@@ -9,15 +9,17 @@ trim() { tr -d '\r'; }
 arch=$($run "$bin" uname -m | trim)
 [ -n "$arch" ] || { echo "rustup-patterns: uname -m" >&2; exit 1; }
 
-root=$($run "$bin" mktemp -d | trim)
-$run "$bin" mkdir -p "$root/cargo/bin"
-printf '#!/bin/sh\necho rustc\n' > "$root/cargo/bin/rustc"
-$run "$bin" chmod +x "$root/cargo/bin/rustc" 2>/dev/null || chmod +x "$root/cargo/bin/rustc"
-
+out=$($run "$bin" sh -c '
+set -e
+root=$(mktemp -d)
+mkdir -p "$root/cargo/bin"
+printf "%s\n" "#!/bin/sh" "echo rustc" > "$root/cargo/bin/rustc"
+chmod +x "$root/cargo/bin/rustc" 2>/dev/null || true
 cd "$root"
-$run "$bin" tar -cf cargo.tar cargo
-out=$($run "$bin" tar -tf cargo.tar | trim)
+tar -cf cargo.tar cargo
+tar -tf cargo.tar
+rm -rf "$root"
+' | trim)
 echo "$out" | grep -q 'cargo/bin/rustc' || { echo "rustup-patterns: tar tf [$out]" >&2; exit 1; }
 
-rm -rf "$root"
 echo "rustup-patterns ok"

@@ -39,9 +39,11 @@ pick_cc() {
 out=$($run "$bin" sh -c "echo hi" | trim)
 [ "$out" = "hi" ] || fail "sh -c got [$out]"
 
-cp "$bin" "$root_rel/busybox"
-chmod +x "$root_rel/busybox" || true
-out=$($run "$root_abs/busybox" sh -c "echo hi" | trim)
+bb_name=busybox
+case "$bin" in *.exe|*.EXE) bb_name=busybox.exe ;; esac
+cp "$bin" "$root_rel/$bb_name"
+chmod +x "$root_rel/$bb_name" || true
+out=$($run "$root_abs/$bb_name" sh -c "echo hi" | trim)
 [ "$out" = "hi" ] || fail "busybox sh -c got [$out]"
 
 set +e

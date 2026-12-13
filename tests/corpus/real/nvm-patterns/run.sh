@@ -8,20 +8,21 @@ trim() { tr -d '\r'; }
 
 $run "$bin" sh -c 'command -v echo' >/dev/null || { echo "nvm-patterns: command -v" >&2; exit 1; }
 
-root=$($run "$bin" mktemp -d | trim)
-$run "$bin" mkdir -p "$root/bin" "$root/nvm"
-echo '#!/bin/sh' > "$root/nvm/nvm.sh"
-echo 'echo nvmok' >> "$root/nvm/nvm.sh"
-$run "$bin" chmod +x "$root/nvm/nvm.sh" 2>/dev/null || chmod +x "$root/nvm/nvm.sh"
-
-# append-to-profile pattern
+$run "$bin" sh -c '
+set -e
+root=$(mktemp -d)
+mkdir -p "$root/bin" "$root/nvm"
+printf "%s\n" "#!/bin/sh" "echo nvmok" > "$root/nvm/nvm.sh"
+chmod +x "$root/nvm/nvm.sh" 2>/dev/null || true
 prof=$root/profile
-touch "$prof"
-$run "$bin" sh -c 'printf "%s\n" "export NVM_DIR=\"$1\"" >> "$2"' _ "$root/nvm" "$prof"
-grep -q NVM_DIR "$prof" || { echo "nvm-patterns: profile" >&2; exit 1; }
+: > "$prof"
+printf "%s\n" "export NVM_DIR=\"$root/nvm\"" >> "$prof"
+grep -q NVM_DIR "$prof"
+rm -rf "$root"
+echo nvm-ok
+' | trim | grep -q nvm-ok || { echo "nvm-patterns: profile" >&2; exit 1; }
 
 out=$($run "$bin" sh -c '[[ -n x ]] && echo y' | trim)
 [ "$out" = "y" ] || { echo "nvm-patterns: [[" >&2; exit 1; }
 
-rm -rf "$root"
 echo "nvm-patterns ok"

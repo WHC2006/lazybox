@@ -9,13 +9,17 @@ trim() { tr -d '\r'; }
 out=$($run "$bin" sh -c 'set -euo pipefail; echo ok' | trim)
 [ "$out" = "ok" ] || { echo "hermit-patterns: pipefail [$out]" >&2; exit 1; }
 
-d=$($run "$bin" mktemp -d | trim)
-[ -n "$d" ] || { echo "hermit-patterns: mktemp -d" >&2; exit 1; }
-echo body > "$d/payload"
-sum=$($run "$bin" sha256sum "$d/payload" | trim)
-printf '%s\n' "$sum" > "$d/payload.sha"
-out=$($run "$bin" sha256sum -c "$d/payload.sha" | trim)
-echo "$out" | grep -q OK || { echo "hermit-patterns: sha256sum -c [$out]" >&2; exit 1; }
+$run "$bin" sh -c '
+set -e
+d=$(mktemp -d)
+printf body > "$d/payload"
+sum=$(sha256sum "$d/payload")
+printf "%s\n" "$sum" > "$d/payload.sha"
+out=$(sha256sum -c "$d/payload.sha")
+echo "$out" | grep -q OK
+rm -rf "$d"
+echo sha-ok
+' | trim | grep -q sha-ok || { echo "hermit-patterns: sha256sum -c" >&2; exit 1; }
 
 out=$(printf '  "tag_name": "v1.2.3",\n' | $run "$bin" sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | trim)
 [ "$out" = "v1.2.3" ] || { echo "hermit-patterns: sed [$out]" >&2; exit 1; }
@@ -27,5 +31,4 @@ crc=$?
 set -e
 [ "$crc" -ne 0 ] || { echo "hermit-patterns: curl should fail" >&2; exit 1; }
 
-rm -rf "$d"
 echo "hermit-patterns ok"
