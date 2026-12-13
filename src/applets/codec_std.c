@@ -998,11 +998,13 @@ static int xz_read_varint(const unsigned char *p, size_t n, size_t *off, uint64_
     return -1;
 }
 
-static int lzma2_decode(const unsigned char *in, size_t n, unsigned char **out, size_t *outn) {
+static int lzma2_decode(const unsigned char *in, size_t n, unsigned char **out, size_t *outn,
+                        size_t *consumed) {
     size_t off = 0;
     buf_t o;
     lzs_t s;
     int have_props = 0;
+    if (consumed) *consumed = 0;
     memset(&o, 0, sizeof(o));
     memset(&s, 0, sizeof(s));
     while (off < n) {
@@ -1089,6 +1091,7 @@ static int lzma2_decode(const unsigned char *in, size_t n, unsigned char **out, 
         }
     }
     free(s.lit);
+    if (consumed) *consumed = off;
     *out = o.p ? o.p : calloc(1, 1);
     *outn = o.n;
     return *out ? 0 : -1;
@@ -1096,6 +1099,35 @@ fail:
     free(s.lit);
     free(o.p);
     return -1;
+}
+
+/* Read first Block Unpadded Size from Stream Index (footer-backed). */
+static int xz_first_unpadded(const unsigned char *in, size_t n, uint64_t *unpadded) {
+    uint32_t backward;
+    size_t index_size, idx, end, p;
+    uint64_t nrec, up, uc;
+    if (!in || !unpadded || n < 24) return -1;
+    if (in[n - 2] != 'Y' || in[n - 1] != 'Z') return -1;
+    backward = get_u32le(in + n - 8);
+    index_size = ((size_t)backward + 1u) * 4u;
+    if (index_size < 8 || n < 12 + index_size) return -1;
+    idx = n - 12 - index_size;
+    if (in[idx] != 0) return -1;
+    end = idx + index_size - 4; /* exclude Index CRC32 */
+    p = idx + 1;
+    if (xz_read_varint(in, end, &p, &nrec) != 0 || nrec < 1) return -1;
+    if (xz_read_varint(in, end, &p, &up) != 0) return -1;
+    if (xz_read_varint(in, end, &p, &uc) != 0) return -1;
+    (void)uc;
+    *unpadded = up;
+    return 0;
+}
+
+static size_t xz_check_size(unsigned check) {
+    if (check == 1) return 4;
+    if (check == 4) return 8;
+    if (check == 10) return 32;
+    return 0;
 }
 
 int lb_xz_decode(const unsigned char *in, size_t n, unsigned char **out, size_t *outn) {
@@ -1154,13 +1186,27 @@ int lb_xz_decode(const unsigned char *in, size_t n, unsigned char **out, size_t 
         }
         off += hsize;
         data_start = off;
-        if (have_c) data_len = (size_t)comp_size;
-        else {
-            /* scan until padding; compressed size unknown is uncommon for our files,
-               but system xz usually stores sizes. Fall back to remaining until index is hard.
-               Require compressed size. */
-            free(o.p);
-            return -1;
+        if (have_c) {
+            data_len = (size_t)comp_size;
+        } else {
+            /* System xz may omit Compressed Size; use Index Unpadded Size or LZMA2 EOS. */
+            uint64_t unpadded = 0;
+            size_t check_sz = xz_check_size(check);
+            if (xz_first_unpadded(in, n, &unpadded) == 0 && unpadded > (uint64_t)hsize + check_sz) {
+                data_len = (size_t)(unpadded - (uint64_t)hsize - check_sz);
+            } else if (filter_id == 0x21) {
+                unsigned char *tmp = NULL;
+                size_t tn = 0, consumed = 0;
+                if (lzma2_decode(in + data_start, n - data_start, &tmp, &tn, &consumed) != 0) {
+                    free(o.p);
+                    return -1;
+                }
+                free(tmp);
+                data_len = consumed;
+            } else {
+                free(o.p);
+                return -1;
+            }
         }
         if (data_start + data_len > n) {
             free(o.p);
@@ -1169,7 +1215,7 @@ int lb_xz_decode(const unsigned char *in, size_t n, unsigned char **out, size_t 
         if (filter_id == 0x21) {
             unsigned char *plain = NULL;
             size_t pn = 0;
-            if (lzma2_decode(in + data_start, data_len, &plain, &pn) != 0) {
+            if (lzma2_decode(in + data_start, data_len, &plain, &pn, NULL) != 0) {
                 free(o.p);
                 return -1;
             }

@@ -130,8 +130,16 @@ $run "$bin" tar -xf strip.tar -C stripout --strip-components=1 || fail "tar stri
 
 out=$($run "$bin" find . -user "$(id -u)" -name 'afile' | trim)
 echo "$out" | grep -q afile || fail "find -user [$out]"
-out=$($run "$bin" find . -xdev -name 'visible' | trim)
-echo "$out" | grep -q visible || fail "find -xdev [$out]"
+# overlayfs /tmp can give the cwd and new files different st_dev; -xdev then
+# correctly skips them. Only assert when devices match.
+dev_dir=$(stat -c %d . 2>/dev/null || stat -f %d . 2>/dev/null || echo)
+dev_file=$(stat -c %d visible 2>/dev/null || stat -f %d visible 2>/dev/null || echo)
+if [ -n "$dev_dir" ] && [ "$dev_dir" = "$dev_file" ]; then
+    out=$($run "$bin" find . -xdev -name 'visible' | trim)
+    echo "$out" | grep -q visible || fail "find -xdev [$out]"
+else
+    echo "opts: skip find -xdev (st_dev mismatch; likely overlayfs)"
+fi
 
 out=$(printf 'a\nb\nc\n' | $run "$bin" sed -n 'N;P;D' | trim)
 echo "$out" | grep -q a || fail "sed NPD a [$out]"

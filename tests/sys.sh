@@ -104,12 +104,23 @@ ti1=$?
 $run "$bin" runlevel >/dev/null 2>&1
 rl0=$?
 set -e
+# reboot/halt signal PID1; same-uid PID1 wrappers (common in sandboxes) make
+# kill(1) succeed — skip the "must fail" assertion in that environment.
+can_signal_pid1=0
+if [ -z "$run" ] && [ -r /proc/1 ]; then
+    my_uid=$(id -u 2>/dev/null || echo)
+    pid1_uid=$(awk '/^Uid:/{print $2; exit}' /proc/1/status 2>/dev/null || echo)
+    [ -n "$my_uid" ] && [ "$my_uid" = "$pid1_uid" ] && can_signal_pid1=1
+fi
+
 if [ -n "$run" ]; then
     [ "$mst2" -ne 0 ] || fail "wine mount status $mst2"
 else
     [ "$mst2" -ne 0 ] || fail "mount status $mst2"
-    [ "$rst" -ne 0 ] || fail "reboot status $rst"
-    [ "$hst" -ne 0 ] || fail "halt status $hst"
+    if [ "$can_signal_pid1" = 0 ]; then
+        [ "$rst" -ne 0 ] || fail "reboot status $rst"
+        [ "$hst" -ne 0 ] || fail "halt status $hst"
+    fi
     [ "$sr0" -ne 0 ] || fail "switch_root missing args"
     [ "$sr1" -ne 0 ] || fail "switch_root -c without console"
     [ "$sr2" -ne 0 ] || fail "switch_root non-pid1"
