@@ -11,15 +11,18 @@ out=$($run "$bin" uname -s | trim)
 
 root=$($run "$bin" mktemp -d | trim)
 $run "$bin" install -d "$root/bin" || { echo "starship-patterns: install -d" >&2; exit 1; }
-echo payload > "$root/bin/starship"
-$run "$bin" chmod +x "$root/bin/starship" 2>/dev/null || chmod +x "$root/bin/starship"
 
-# find + xargs -I style batch rename path check
-mkdir -p "$root/src"
-echo a > "$root/src/a.txt"
-echo b > "$root/src/b.txt"
-$run "$bin" find "$root/src" -name '*.txt' -print | $run "$bin" xargs -I{} $run "$bin" sh -c 'test -f "$1"' _ {} \
-    || { echo "starship-patterns: find|xargs" >&2; exit 1; }
+# Keep find|xargs entirely inside one lazybox shell so LB_RUN is not nested
+# (wine-inside-wine) and Windows path forms stay consistent.
+$run "$bin" sh -c '
+set -e
+printf payload > "$1/bin/starship"
+chmod +x "$1/bin/starship" 2>/dev/null || true
+mkdir -p "$1/src"
+printf a > "$1/src/a.txt"
+printf b > "$1/src/b.txt"
+find "$1/src" -name "*.txt" -print | xargs -I{} test -f {}
+' _ "$root" || { echo "starship-patterns: find|xargs" >&2; exit 1; }
 
-rm -rf "$root"
+$run "$bin" rm -rf "$root"
 echo "starship-patterns ok"

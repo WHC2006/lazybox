@@ -80,13 +80,30 @@ jobs:
           fi
           export LB_RUN=
           bash tests/shell.sh ./lazybox.exe
-      - name: test small corpus
+      - name: test small
         run: |
+          set -eux
           export PATH="/ucrt64/bin:/usr/bin:$PATH"
           if command -v cygpath >/dev/null 2>&1; then
             cd "$(cygpath -u "$GITHUB_WORKSPACE")"
           fi
           export LB_RUN=
           bash tests/small.sh ./lazybox.exe
+      - name: test corpus
+        run: |
+          set -eux
+          export PATH="/ucrt64/bin:/usr/bin:$PATH"
+          if command -v cygpath >/dev/null 2>&1; then
+            cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+          fi
+          export LB_RUN=
           bash tests/corpus.sh ./lazybox.exe
+      - name: test corpus_real
+        run: |
+          set -eux
+          export PATH="/ucrt64/bin:/usr/bin:$PATH"
+          if command -v cygpath >/dev/null 2>&1; then
+            cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+          fi
+          export LB_RUN=
           CORPUS_WIN=1 bash tests/corpus_real.sh ./lazybox.exe

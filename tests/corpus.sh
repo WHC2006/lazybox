@@ -39,10 +39,24 @@ $run "$bin" sh -c 'command -v definitely_missing_xyz' >/dev/null 2>&1 \
     && fail "command -v missing should fail" || true
 $run "$bin" sh -c 'command -v echo' >/dev/null || fail "command -v echo"
 
-# ln -fs
+# ln -fs — check via lazybox (host [ -L ] is unreliable under wine / Windows FS views)
 echo a > srcf
-$run "$bin" ln -fs srcf linkf || fail "ln -fs"
-[ -L linkf ] || fail "ln -fs not symlink"
+if $run "$bin" ln -fs srcf linkf; then
+    got=$($run "$bin" readlink linkf | trim)
+    [ "$got" = "srcf" ] || fail "ln -fs readlink [$got]"
+else
+    # Native Windows may lack CreateSymbolicLink privilege.
+    case "$(uname -s 2>/dev/null || true)" in
+        MINGW*|MSYS*|CYGWIN*) echo "corpus: skip ln -fs (symlink unavailable)" ;;
+        *)
+            if [ -n "$run" ]; then
+                echo "corpus: skip ln -fs (symlink unavailable under $run)"
+            else
+                fail "ln -fs"
+            fi
+            ;;
+    esac
+fi
 
 # mktemp -d + trap EXIT cleanup pattern
 out=$($run "$bin" sh -c 'd=$(mktemp -d); trap "rm -rf \"$d\"" EXIT; echo x > "$d/f"; test -f "$d/f"; echo ok' | trim)
@@ -69,7 +83,8 @@ set -e
 # sed BRE capture + printf %s must not truncate (hermit tag_name path)
 out=$(printf '  "tag_name": "v9.9.9",\n' | $run "$bin" sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | trim)
 [ "$out" = "v9.9.9" ] || fail "sed capture [$out]"
-big=$(printf 'x%.0s' $(seq 1 2000))
+# Avoid host `seq` (not always installed on minimal MSYS images).
+big=$(awk 'BEGIN{for(i=0;i<2000;i++)printf "x"}')
 out=$($run "$bin" sh -c 'printf %s "$1" | wc -c' _ "$big" | trim)
 [ "$out" = "2000" ] || fail "printf %s size [$out]"
 
