@@ -122,10 +122,6 @@ uint32_t lb_get_u32le_c(const unsigned char *p) {
 
 /* ------------------------------------------------------------------ gzip */
 
-static int lb_gz_compress_buf(const unsigned char *in, size_t n, lb_mbuf_t *out) {
-    return lb_gz_compress(in, n, out, 6);
-}
-
 int lb_gz_compress(const unsigned char *in, size_t n, lb_mbuf_t *out, int level) {
     unsigned char hdr[10] = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3};
     unsigned char tail[8];

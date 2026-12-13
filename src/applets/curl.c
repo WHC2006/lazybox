@@ -28,8 +28,16 @@ static int curl_join_url(const char *base, const char *loc, char *out, size_t n)
     /* relative path: append after last slash of base */
     {
         const char *slash = strrchr(base, '/');
-        if (!slash || slash < base + 8) snprintf(out, n, "%s/%s", base, loc);
-        else snprintf(out, n, "%.*s/%s", (int)(slash - base), base, loc);
+        size_t bl, ll = strlen(loc);
+        if (!slash || slash < base + 8) {
+            bl = strlen(base);
+        } else {
+            bl = (size_t)(slash - base);
+        }
+        if (bl + 1 + ll + 1 > n) return -1;
+        memcpy(out, base, bl);
+        out[bl] = '/';
+        memcpy(out + bl + 1, loc, ll + 1);
     }
     return 0;
 }

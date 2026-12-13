@@ -558,7 +558,8 @@ static int load_module_deps(const char *modname) {
                     if (!*dep) break;
                     while (*dep && *dep != ' ' && k + 1 < sizeof(item)) item[k++] = *dep++;
                     item[k] = 0;
-                    snprintf(full, sizeof(full), "/lib/modules/%s/%s", rel, item);
+                    if (snprintf(full, sizeof(full), "/lib/modules/%s/%s", rel, item) >= (int)sizeof(full))
+                        continue;
                     lb_insmod(full, "");
                 }
                 break;

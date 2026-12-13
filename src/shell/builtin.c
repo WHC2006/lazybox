@@ -1325,48 +1325,6 @@ static int bi_help(lb_ctx_t *ctx, int argc, char **argv) {
     return 0;
 }
 
-static long let_eval(const char *s, int *ok) {
-    long stack[32];
-    int n = 0;
-    const char *p = s;
-    *ok = 1;
-    while (*p) {
-        while (*p == ' ' || *p == '\t') p++;
-        if (!*p) break;
-        if ((*p >= '0' && *p <= '9') || ((*p == '-' || *p == '+') && p[1] >= '0' && p[1] <= '9' && (p == s || strchr("+-*/%(", p[-1])))) {
-            char *end = NULL;
-            long v = strtol(p, &end, 10);
-            if (n < 32) stack[n++] = v;
-            p = end;
-            continue;
-        }
-        if (*p == '+' || *p == '-' || *p == '*' || *p == '/' || *p == '%') {
-            char op = *p++;
-            long b, a, r = 0;
-            if (n < 2) {
-                *ok = 0;
-                return 0;
-            }
-            b = stack[--n];
-            a = stack[--n];
-            if (op == '+') r = a + b;
-            else if (op == '-') r = a - b;
-            else if (op == '*') r = a * b;
-            else if (op == '/') r = b ? a / b : 0;
-            else r = b ? a % b : 0;
-            stack[n++] = r;
-            continue;
-        }
-        *ok = 0;
-        return 0;
-    }
-    if (n < 1) {
-        *ok = 0;
-        return 0;
-    }
-    return stack[n - 1];
-}
-
 static int bi_let(lb_ctx_t *ctx, int argc, char **argv) {
     char expr[512];
     int i;
@@ -1383,72 +1341,6 @@ static int bi_let(lb_ctx_t *ctx, int argc, char **argv) {
         expr[used] = 0;
     }
     if (lb_arith_eval(ctx, expr, &v) != 0) return 1;
-    return v != 0 ? 0 : 1;
-}
-
-static int bi_let_old(lb_ctx_t *ctx, int argc, char **argv) {
-    char expr[256];
-    int i, ok = 1;
-    long v;
-    (void)ctx;
-    if (argc < 2) return 1;
-    expr[0] = 0;
-    for (i = 1; i < argc; i++) {
-        if (expr[0]) strncat(expr, " ", sizeof(expr) - strlen(expr) - 1);
-        strncat(expr, argv[i], sizeof(expr) - strlen(expr) - 1);
-    }
-    /* Accept infix by rewriting simple a+b forms into left-to-right evaluation. */
-    {
-        char norm[256];
-        size_t k = 0;
-        const char *p = expr;
-        while (*p && k + 2 < sizeof(norm)) {
-            if (*p == '+' || *p == '-' || *p == '*' || *p == '/' || *p == '%') {
-                if (k && norm[k - 1] != ' ') norm[k++] = ' ';
-                norm[k++] = *p++;
-                if (k + 1 < sizeof(norm)) norm[k++] = ' ';
-                continue;
-            }
-            norm[k++] = *p++;
-        }
-        norm[k] = 0;
-        /* Evaluate infix directly. */
-        {
-            const char *q = norm;
-            long acc = 0;
-            int have = 0;
-            char op = '+';
-            while (*q) {
-                while (*q == ' ') q++;
-                if (!*q) break;
-                if (*q == '+' || *q == '-' || *q == '*' || *q == '/' || *q == '%') {
-                    op = *q++;
-                    continue;
-                }
-                {
-                    char *end = NULL;
-                    long v2 = strtol(q, &end, 10);
-                    if (end == q) {
-                        ok = 0;
-                        break;
-                    }
-                    if (!have) {
-                        acc = v2;
-                        have = 1;
-                    } else if (op == '+') acc += v2;
-                    else if (op == '-') acc -= v2;
-                    else if (op == '*') acc *= v2;
-                    else if (op == '/') acc = v2 ? acc / v2 : 0;
-                    else acc = v2 ? acc % v2 : 0;
-                    q = end;
-                }
-            }
-            v = acc;
-            if (!have) ok = 0;
-        }
-        (void)let_eval;
-    }
-    if (!ok) return 1;
     return v != 0 ? 0 : 1;
 }
 

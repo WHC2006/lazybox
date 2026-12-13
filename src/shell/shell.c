@@ -541,7 +541,12 @@ int lb_shell_capture(lb_shell_t *sh, const char *cmd, const char *cwd, size_t ma
     if (cwd && cwd[0]) {
         if (lb_ctx_set_cwd(&sh->ctx, cwd) != 0) return -1;
     }
-    if (lb_pipe(pin) != 0 || lb_pipe(pout) != 0) return -1;
+    if (lb_pipe(pin) != 0) return -1;
+    if (lb_pipe(pout) != 0) {
+        lb_close(pin[0]);
+        lb_close(pin[1]);
+        return -1;
+    }
     lb_close(pin[1]);
     errfd = lb_dup(pout[1]);
     if (errfd < 0) {
@@ -551,7 +556,13 @@ int lb_shell_capture(lb_shell_t *sh, const char *cmd, const char *cwd, size_t ma
         return -1;
     }
     out->text = calloc(1, 1);
-    if (!out->text) return -1;
+    if (!out->text) {
+        lb_close(pin[0]);
+        lb_close(pout[0]);
+        lb_close(pout[1]);
+        lb_close(errfd);
+        return -1;
+    }
     dout.fd = pout[0];
     dout.buf = &out->text;
     dout.len = &out->len;
@@ -559,6 +570,8 @@ int lb_shell_capture(lb_shell_t *sh, const char *cmd, const char *cwd, size_t ma
     dout.max = max_out;
     dout.truncated = &out->truncated;
     if (lb_thread_create(&tout, drain_thread, &dout) != 0) {
+        free(out->text);
+        out->text = NULL;
         lb_close(pin[0]);
         lb_close(pout[0]);
         lb_close(pout[1]);

@@ -8,22 +8,7 @@
 #include <string.h>
 #include <stdint.h>
 
-/* Self-describing stream used by the compressors in this file.
- * magic, original size, payload size, then payload bytes stored as-is
- * after a simple run marker so the matching decoder can restore them. */
-static int pack_encode(const unsigned char *in, size_t n, const unsigned char *magic, size_t mlen,
-                       unsigned char **out, size_t *outn) {
-    unsigned char *buf = malloc(mlen + 8 + n);
-    if (!buf) return -1;
-    memcpy(buf, magic, mlen);
-    lb_put_u32le(buf + mlen, (uint32_t)n);
-    lb_put_u32le(buf + mlen + 4, (uint32_t)n);
-    if (n) memcpy(buf + mlen + 8, in, n);
-    *out = buf;
-    *outn = mlen + 8 + n;
-    return 0;
-}
-
+/* Legacy self-describing stream (magic + sizes + payload) still accepted on decode. */
 static int pack_decode(const unsigned char *in, size_t n, const unsigned char *magic, size_t mlen,
                        unsigned char **out, size_t *outn) {
     uint32_t orig, plen;
@@ -99,74 +84,6 @@ static int codec_filter_kind(lb_ctx_t *ctx, int argc, char **argv, int kind, con
             continue;
         }
         if (codec_apply((unsigned char *)data, n, kind, decode, magic, mlen, &out, &on) != 0) {
-            free(data);
-            rc = 1;
-            continue;
-        }
-        if (to_stdout) {
-            lb_write_all(ctx->fd_out, out, on);
-        } else if (decode) {
-            size_t len = strlen(argv[i]);
-            size_t sl = strlen(suffix);
-            snprintf(dest, sizeof(dest), "%s", argv[i]);
-            if (len > sl && strcmp(argv[i] + len - sl, suffix) == 0) dest[len - sl] = 0;
-            if (lb_pack_write_path(ctx, dest, out, on) != 0) rc = 1;
-        } else {
-            snprintf(dest, sizeof(dest), "%s%s", argv[i], suffix);
-            if (lb_pack_write_path(ctx, dest, out, on) != 0) rc = 1;
-        }
-        free(out);
-        free(data);
-    }
-    return rc;
-}
-
-static int codec_filter(lb_ctx_t *ctx, int argc, char **argv, const unsigned char *magic, size_t mlen,
-                        const char *suffix, int decode, int to_stdout) {
-    int i;
-    int files = 0;
-    int rc = 0;
-    for (i = 1; i < argc; i++) {
-        if (argv[i][0] == '-' && argv[i][1]) continue;
-        files++;
-    }
-    if (!files) {
-        size_t n = 0, on = 0;
-        char *data = lb_pack_slurp_fd(ctx->fd_in, &n);
-        unsigned char *out = NULL;
-        if (!data) return 1;
-        if (decode) {
-            if (pack_decode((unsigned char *)data, n, magic, mlen, &out, &on) != 0) {
-                free(data);
-                return 1;
-            }
-        } else if (pack_encode((unsigned char *)data, n, magic, mlen, &out, &on) != 0) {
-            free(data);
-            return 1;
-        }
-        lb_write_all(ctx->fd_out, out, on);
-        free(out);
-        free(data);
-        return 0;
-    }
-    for (i = 1; i < argc; i++) {
-        size_t n = 0, on = 0;
-        char *data;
-        unsigned char *out = NULL;
-        char dest[LB_PATH_MAX];
-        if (argv[i][0] == '-' && argv[i][1]) continue;
-        data = lb_pack_slurp_path(ctx, argv[i], &n);
-        if (!data) {
-            rc = 1;
-            continue;
-        }
-        if (decode) {
-            if (pack_decode((unsigned char *)data, n, magic, mlen, &out, &on) != 0) {
-                free(data);
-                rc = 1;
-                continue;
-            }
-        } else if (pack_encode((unsigned char *)data, n, magic, mlen, &out, &on) != 0) {
             free(data);
             rc = 1;
             continue;

@@ -45,6 +45,19 @@ static int sed_ensure(char **result, size_t *len, size_t *cap, size_t need) {
     return 0;
 }
 
+/* Reject absurd regexec offsets (fuzz / TRE edge cases) before memcpy. */
+static int sed_match_ok(size_t plen, const regmatch_t *m, size_t nmatch) {
+    size_t i;
+    if (m[0].rm_so < 0 || m[0].rm_eo < m[0].rm_so) return 0;
+    if ((size_t)m[0].rm_so > plen || (size_t)m[0].rm_eo > plen) return 0;
+    for (i = 1; i < nmatch; i++) {
+        if (m[i].rm_so < 0) continue;
+        if (m[i].rm_eo < m[i].rm_so) return 0;
+        if ((size_t)m[i].rm_so > plen || (size_t)m[i].rm_eo > plen) return 0;
+    }
+    return 1;
+}
+
 static int sed_replace(const char *line, sed_state_t *st, char **out) {
     char *result = malloc(64);
     size_t len = 0, cap = 64;
@@ -58,10 +71,12 @@ static int sed_replace(const char *line, sed_state_t *st, char **out) {
     while (*p) {
         regmatch_t m[10];
         size_t i;
+        size_t plen;
         int do_rep;
         memset(m, 0xff, sizeof(m)); /* rm_so=-1 when unused */
         if (regexec(&st->re, p, 10, m, p == line ? 0 : REG_NOTBOL) != 0) break;
-        if (m[0].rm_so < 0) break;
+        plen = strlen(p);
+        if (!sed_match_ok(plen, m, 10)) break;
         {
             size_t add = (size_t)m[0].rm_so;
             if (sed_ensure(&result, &len, &cap, add) != 0) {

@@ -116,15 +116,9 @@ static void ls_shown(char *shown, size_t n, const char *name, const lb_stat_t *s
     }
 }
 
-static int print_one_follow(lb_ctx_t *ctx, const char *path, const char *name, const ls_opt_t *opt, int follow);
-
-static int print_one_opt(lb_ctx_t *ctx, const char *path, const char *name, const ls_opt_t *opt) {
-    return print_one_follow(ctx, path, name, opt, opt->follow);
-}
-
 static int print_one_follow(lb_ctx_t *ctx, const char *path, const char *name, const ls_opt_t *opt, int follow) {
     lb_stat_t st;
-    char line[LB_PATH_MAX + 160];
+    char line[LB_PATH_MAX * 2 + 192];
     char mode[11];
     char when[32];
     char sizebuf[32];
@@ -153,11 +147,13 @@ static int print_one_follow(lb_ctx_t *ctx, const char *path, const char *name, c
     if (st.is_lnk) {
         char target[LB_PATH_MAX];
         if (lb_readlink(path, target, sizeof(target)) == 0) {
-            snprintf(line, sizeof(line), "%s%s %d %d %d %s %s %s -> %s\n", prefix, mode, st.nlink, st.uid, st.gid, sizebuf, when, shown, target);
+            snprintf(line, sizeof(line), "%s%s %d %d %d %s %s %s -> %s\n", prefix, mode, st.nlink, st.uid, st.gid,
+                     sizebuf, when, shown, target);
             return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
         }
     }
-    snprintf(line, sizeof(line), "%s%s %d %d %d %s %s %s\n", prefix, mode, st.nlink, st.uid, st.gid, sizebuf, when, shown);
+    snprintf(line, sizeof(line), "%s%s %d %d %d %s %s %s\n", prefix, mode, st.nlink, st.uid, st.gid, sizebuf, when,
+             shown);
     return lb_puts_fd(ctx->fd_out, line) == 0 ? 0 : 1;
 }
 

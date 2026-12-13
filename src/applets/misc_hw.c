@@ -896,8 +896,7 @@ int lb_applet_makedevs(lb_ctx_t *ctx, int argc, char **argv) {
             else if (type == 'b') node |= 0060000;
             else if (type == 'd') node |= 0040000;
             else if (type == 'f') node |= 0100000;
-            if (strlen(dir) + strlen(name) + 2 > sizeof(path)) continue;
-            snprintf(path, sizeof(path), "%s/%s", dir, name);
+            if (lb_path_join(dir, name, path, sizeof(path)) != 0) continue;
             if (type == 'd') lb_mkdir(path);
             else if (type == 'f') {
                 int fd = lb_open(path, LB_O_WRONLY | LB_O_CREAT, mode);

@@ -184,7 +184,12 @@ static int tar_add(lb_mbuf_t *b, lb_ctx_t *ctx, const char *fs_path, const char 
             unsigned char *h = b->p + b->n - TAR_BLOCK;
             unsigned sum = 0;
             int i;
-            snprintf((char *)h + 157, 100, "%s", target);
+            {
+                size_t tl = strlen(target);
+                if (tl > 99) tl = 99;
+                memcpy(h + 157, target, tl);
+                if (tl < 100) memset(h + 157 + tl, 0, 100 - tl);
+            }
             memset(h + 148, ' ', 8);
             for (i = 0; i < TAR_BLOCK; i++) sum += h[i];
             snprintf((char *)h + 148, 8, "%06o", sum);

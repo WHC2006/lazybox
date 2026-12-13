@@ -16,8 +16,14 @@ jobs:
           sudo apt-get install -y -qq build-essential python3
           make -j"$(nproc)" check
           nm liblazybox.a | grep -E 'lb_mbuf_put' >/dev/null
+      - name: First-party -Werror
+        run: make -j"$(nproc)" check-werror
       - name: Sanitizer gate
         run: make -j"$(nproc)" check-san
+      - name: Fuzz smoke
+        run: make -j"$(nproc)" FUZZ_SMOKE_ROUNDS=48 fuzz-smoke
+      - name: Embed soak
+        run: make EMBED_SOAK_N=2000 check-embed-soak
       - name: Profiles
         run: make check-profiles
       - name: Refresh heatmap (sanity)
@@ -74,6 +80,15 @@ jobs:
           fi
           export LB_RUN=
           bash tests/winpath.sh ./lazybox.exe
+      - name: test pack_sandbox
+        run: |
+          set -eux
+          export PATH="/ucrt64/bin:/usr/bin:$PATH"
+          if command -v cygpath >/dev/null 2>&1; then
+            cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+          fi
+          export LB_RUN=
+          bash tests/pack_sandbox.sh ./lazybox.exe
       - name: test shell
         run: |
           export PATH="/ucrt64/bin:/usr/bin:$PATH"
@@ -115,3 +130,13 @@ jobs:
           fi
           ./lazybox.exe mktemp -d
           CORPUS_WIN=1 bash tests/corpus_real.sh ./lazybox.exe
+      - name: embed soak (short)
+        run: |
+          set -eux
+          export PATH="/ucrt64/bin:/usr/bin:$PATH"
+          if command -v cygpath >/dev/null 2>&1; then
+            cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+          fi
+          gcc -std=c11 -O2 -g -Iinclude -Isrc -Isrc/common -o embed_soak.exe \
+            tests/embed_soak.c liblazybox-win.a -static -lm -lws2_32 -lpsapi
+          EMBED_SOAK_N=500 ./embed_soak.exe

@@ -792,12 +792,13 @@ int lb_losetup_list(char *buf, size_t n) {
         return -1;
     }
     while ((de = readdir(d)) != NULL) {
-        char path[256];
+        char path[512];
         char back[512];
         FILE *f;
         size_t len;
         if (strncmp(de->d_name, "loop", 4) != 0) continue;
-        snprintf(path, sizeof(path), "/sys/block/%s/loop/backing_file", de->d_name);
+        if (snprintf(path, sizeof(path), "/sys/block/%s/loop/backing_file", de->d_name) >= (int)sizeof(path))
+            continue;
         f = fopen(path, "r");
         if (!f) continue;
         if (!fgets(back, sizeof(back), f)) {

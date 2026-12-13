@@ -492,6 +492,7 @@ int lb_applet_ipcs(lb_ctx_t *ctx, int argc, char **argv) {
 
 int lb_applet_ipcrm(lb_ctx_t *ctx, int argc, char **argv) {
     int i, rc = 0;
+    (void)ctx;
     for (i = 1; i < argc; i++) {
         const char *kind = NULL;
         if (strcmp(argv[i], "-m") == 0 || strcmp(argv[i], "-M") == 0) kind = "m";
@@ -597,6 +598,7 @@ int lb_applet_rtcwake(lb_ctx_t *ctx, int argc, char **argv) {
 
 int lb_applet_devmem(lb_ctx_t *ctx, int argc, char **argv) {
     (void)ctx;
+    (void)argv;
     if (argc < 2) return 1;
     lb_puts_fd(ctx->fd_err, "devmem: cannot access physical memory\n");
     return 1;

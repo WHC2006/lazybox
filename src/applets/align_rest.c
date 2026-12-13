@@ -411,7 +411,9 @@ int lb_applet_fatattr(lb_ctx_t *ctx, int argc, char **argv) {
             int fd;
             unsigned char cur = 0;
             if (lb_path_resolve(ctx, argv[i], path, sizeof(path)) != 0) return 1;
-            snprintf(side, sizeof(side), "%s.fatattr", path);
+            if (strlen(path) + 9 > sizeof(side)) return 1;
+            memcpy(side, path, strlen(path) + 1);
+            memcpy(side + strlen(path), ".fatattr", 9);
             fd = lb_open(side, LB_O_RDONLY, 0);
             if (fd >= 0) { lb_read(fd, &cur, 1); lb_close(fd); }
             if (mode) {

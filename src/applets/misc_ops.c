@@ -87,11 +87,11 @@ int lb_applet_uname(lb_ctx_t *ctx, int argc, char **argv) {
 #if !defined(_WIN32)
         struct utsname u;
         if (uname(&u) == 0) {
-            snprintf(sysbuf, sizeof(sysbuf), "%s", u.sysname);
-            snprintf(relbuf, sizeof(relbuf), "%s", u.release);
-            snprintf(verbuf, sizeof(verbuf), "%s", u.version);
-            snprintf(machbuf, sizeof(machbuf), "%s", u.machine);
-            snprintf(nodebuf, sizeof(nodebuf), "%s", u.nodename);
+            snprintf(sysbuf, sizeof(sysbuf), "%.*s", (int)sizeof(sysbuf) - 1, u.sysname);
+            snprintf(relbuf, sizeof(relbuf), "%.*s", (int)sizeof(relbuf) - 1, u.release);
+            snprintf(verbuf, sizeof(verbuf), "%.*s", (int)sizeof(verbuf) - 1, u.version);
+            snprintf(machbuf, sizeof(machbuf), "%.*s", (int)sizeof(machbuf) - 1, u.machine);
+            snprintf(nodebuf, sizeof(nodebuf), "%.*s", (int)sizeof(nodebuf) - 1, u.nodename);
             sys = sysbuf;
             rel = relbuf;
             ver = verbuf;

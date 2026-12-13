@@ -5,6 +5,8 @@ AR ?= ar
 WIN_CC ?= x86_64-w64-mingw32-gcc
 WIN_AR ?= x86_64-w64-mingw32-ar
 CFLAGS ?= -std=c11 -Wall -Wextra -O2 -g
+# -Werror for first-party code only; vendor/ compiles without it.
+WERROR_SRC ?= -Werror
 CPPFLAGS ?=
 INCLUDES = -Iinclude -Isrc -Isrc/common -Ivendor/tre-regex -Ivendor/zlib -Ivendor/mbedtls228/include
 PROFILE ?= full
@@ -65,8 +67,10 @@ WIN_SRC = $(CORE) src/pal/pal_win32.c $(TRE) $(ZLIB_SRC) $(MBEDTLS_SRC)
 HOST_OBJS = $(patsubst %.c,build/%.o,$(HOST_SRC))
 WIN_OBJS = $(patsubst %.c,build-win/%.o,$(WIN_SRC))
 ANDROID_OBJS = $(patsubst %.c,build-android/%.o,$(HOST_SRC))
+MAIN_OBJ = build/src/main.o
+MAIN_WIN_OBJ = build-win/src/main.o
 
-.PHONY: all windows android clean check check-san check-windows check-docker docker docker-multi core shell basic full check-profiles
+.PHONY: all windows android clean check check-san check-windows check-docker docker docker-multi core shell basic full check-profiles check-werror fuzz-smoke check-embed-soak
 
 ANDROID_AR ?= $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
 
@@ -78,31 +82,41 @@ all: lazybox liblazybox.a
 
 FORCE:
 
-build/%.o: %.c .profile-stamp
+# First-party sources: -Werror. Vendor: warnings allowed.
+build/vendor/%.o: vendor/%.c .profile-stamp
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -c $< -o $@
 
+build/%.o: %.c .profile-stamp
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(WERROR_SRC) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -c $< -o $@
+
+build-win/vendor/%.o: vendor/%.c .profile-stamp
+	@mkdir -p $(dir $@)
+	$(WIN_CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -c $< -o $@
+
 build-win/%.o: %.c .profile-stamp
 	@mkdir -p $(dir $@)
-	$(WIN_CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -w -c $< -o $@
+	$(WIN_CC) $(CFLAGS) $(WERROR_SRC) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -c $< -o $@
 
-build-android/%.o: %.c .profile-stamp
+build-android/vendor/%.o: vendor/%.c .profile-stamp
 	@mkdir -p $(dir $@)
 	$(ANDROID_CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -c $< -o $@
 
-lazybox: $(HOST_SRC) src/main.c .profile-stamp
-	$(CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c $(SECTION_LD) $(HOST_LIBS)
-	@:
-	@# vendor warnings are expected from TRE; keep the link line simple
+build-android/%.o: %.c .profile-stamp
+	@mkdir -p $(dir $@)
+	$(ANDROID_CC) $(CFLAGS) $(WERROR_SRC) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -c $< -o $@
+
+lazybox: $(HOST_OBJS) $(MAIN_OBJ) .profile-stamp
+	$(CC) $(CFLAGS) -o $@ $(HOST_OBJS) $(MAIN_OBJ) $(SECTION_LD) $(HOST_LIBS)
 
 liblazybox.a: $(HOST_OBJS)
 	$(AR) rcs $@ $(HOST_OBJS)
 
 windows: lazybox.exe liblazybox-win.a
 
-lazybox.exe: $(WIN_SRC) src/main.c .profile-stamp
-	$(WIN_CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) -D_WIN32_WINNT=0x0A00 $(INCLUDES) -w \
-		-o $@ $(WIN_SRC) src/main.c $(SECTION_LD) -static -lm -lws2_32
+lazybox.exe: $(WIN_OBJS) $(MAIN_WIN_OBJ) .profile-stamp
+	$(WIN_CC) $(CFLAGS) -o $@ $(WIN_OBJS) $(MAIN_WIN_OBJ) $(SECTION_LD) -static -lm -lws2_32
 
 liblazybox-win.a: $(WIN_OBJS)
 	$(WIN_AR) rcs $@ $(WIN_OBJS)
@@ -154,6 +168,7 @@ check:
 check-windows: windows
 	LB_RUN=wine sh tests/path.sh ./lazybox.exe
 	LB_RUN=wine sh tests/winpath.sh ./lazybox.exe
+	LB_RUN=wine sh tests/pack_sandbox.sh ./lazybox.exe
 	LB_RUN=wine sh tests/shell.sh ./lazybox.exe
 	LB_RUN=wine sh tests/small.sh ./lazybox.exe
 	LB_RUN=wine CORPUS_WIN=1 sh tests/corpus.sh ./lazybox.exe
@@ -174,6 +189,11 @@ check-profiles:
 	sh tests/profile.sh basic ./lazybox
 	$(MAKE) PROFILE=full lazybox
 	sh tests/profile.sh full ./lazybox
+
+# First-party -Werror gate (vendor excluded via build/vendor rule).
+check-werror:
+	$(MAKE) clean
+	$(MAKE) -j$${NPROC:-$$(nproc 2>/dev/null || echo 2)} WERROR_SRC=-Werror lazybox liblazybox.a
 
 # Address/UB sanitizer gate (does not replace `make check`).
 SAN_CFLAGS = -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
@@ -197,6 +217,34 @@ check-san:
 	sh tests/path.sh ./lazybox && \
 	./lazybox awk 'BEGIN{print 1}' >/dev/null
 
+# Light libFuzzer-compatible smoke (gcc driver when clang/libFuzzer absent).
+FUZZ_TARGETS = tar cpio unzip xz awk sed httpd
+FUZZ_SMOKE_ROUNDS ?= 64
+FUZZ_SAN_CFLAGS = -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
+FUZZ_SAN_LDFLAGS = -fsanitize=address,undefined
+fuzz-smoke: liblazybox.a
+	@mkdir -p build/fuzz
+	@set -e; \
+	for t in $(FUZZ_TARGETS); do \
+		echo "fuzz-smoke: $$t"; \
+		$(CC) $(FUZZ_SAN_CFLAGS) $(POSIX_DEFS) $(INCLUDES) -Ifuzz \
+			-o build/fuzz/fuzz_$$t fuzz/fuzz_$$t.c fuzz/smoke_main.c \
+			liblazybox.a $(FUZZ_SAN_LDFLAGS) -lpthread -lm; \
+		FUZZ_SMOKE_ROUNDS=$(FUZZ_SMOKE_ROUNDS) \
+		ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 \
+		UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+			./build/fuzz/fuzz_$$t fuzz/seeds/$$t.bin >build/fuzz/$$t.out 2>build/fuzz/$$t.err \
+			|| { echo "fuzz-smoke FAIL $$t"; cat build/fuzz/$$t.err; exit 1; }; \
+	done
+	@echo "fuzz-smoke ok"
+
+# Host-process soak: many in-process applet/shell calls + RSS/FD gate.
+EMBED_SOAK_N ?= 10000
+check-embed-soak: liblazybox.a
+	@mkdir -p build/fuzz
+	$(CC) $(CFLAGS) $(POSIX_DEFS) $(INCLUDES) -o build/fuzz/embed_soak \
+		tests/embed_soak.c liblazybox.a $(HOST_LIBS)
+	EMBED_SOAK_N=$(EMBED_SOAK_N) ./build/fuzz/embed_soak
 
 DOCKER_IMAGE ?= lazybox:local
 DOCKER_PLATFORMS ?= linux/amd64,linux/arm64
@@ -218,3 +266,4 @@ check-docker: docker
 clean:
 	rm -f lazybox lazybox.exe lazybox-android liblazybox.a liblazybox-win.a liblazybox-android.a *.o .profile-stamp .profile-stamp.new
 	rm -rf build build-win build-android
+	rm -f fuzz_sink_* fuzz_in_* fuzz_tar_out_* fuzz_cpio_out_* fuzz_unzip_out_* fuzz_httpd_root_* 2>/dev/null || true

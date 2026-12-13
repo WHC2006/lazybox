@@ -98,6 +98,7 @@ int lb_applet_ether_wake(lb_ctx_t *ctx, int argc, char **argv) {
 }
 
 int lb_applet_ifenslave(lb_ctx_t *ctx, int argc, char **argv) {
+    (void)argv;
     if (argc < 3) return 1;
     lb_puts_fd(ctx->fd_err, "ifenslave: cannot change bonding\n");
     return 1;
@@ -131,6 +132,7 @@ int lb_applet_fakeidentd(lb_ctx_t *ctx, int argc, char **argv) {
 }
 
 int lb_applet_nbd_client(lb_ctx_t *ctx, int argc, char **argv) {
+    (void)argv;
     if (argc < 3) return 1;
     lb_puts_fd(ctx->fd_err, "nbd-client: cannot attach device\n");
     return 1;
@@ -250,6 +252,7 @@ int lb_applet_tunctl(lb_ctx_t *ctx, int argc, char **argv) {
 }
 
 int lb_applet_dhcprelay(lb_ctx_t *ctx, int argc, char **argv) {
+    (void)argv;
     if (argc < 3) return 1;
     lb_puts_fd(ctx->fd_err, "dhcprelay: cannot relay\n");
     return 1;
