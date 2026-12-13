@@ -1225,17 +1225,75 @@ static int bi_declare(lb_ctx_t *ctx, int argc, char **argv) {
     for (; i < argc; i++) {
         char *eq = strchr(argv[i], '=');
         char name[128];
-        size_t n;
-        if (!name_ok(argv[i])) {
+        size_t n = 0;
+        const char *p = argv[i];
+        if (!p[0] || !((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z') || p[0] == '_')) {
             lb_puts_fd(ctx->fd_err, "declare: invalid name\n");
             return 1;
         }
-        n = eq ? (size_t)(eq - argv[i]) : strlen(argv[i]);
+        while (p[n] && p[n] != '=' && p[n] != '[') {
+            char c = p[n];
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
+                lb_puts_fd(ctx->fd_err, "declare: invalid name\n");
+                return 1;
+            }
+            n++;
+        }
         if (n + 1 > sizeof(name)) return 1;
-        memcpy(name, argv[i], n);
+        memcpy(name, p, n);
         name[n] = 0;
-        if (eq) {
-            if (lb_var_set(ctx, name, eq + 1, do_export ? 1 : 0) != 0) return 1;
+        if (eq && eq[1] == '(' && argv[i][strlen(argv[i]) - 1] == ')') {
+            char body[1024];
+            size_t bl = strlen(eq + 2);
+            int idx = 0;
+            const char *bp;
+            if (bl > 0) bl--;
+            if (bl >= sizeof(body)) return 1;
+            memcpy(body, eq + 2, bl);
+            body[bl] = 0;
+            if (lb_var_set(ctx, name, "", do_export ? 1 : 0) != 0) return 1;
+            bp = body;
+            while (*bp) {
+                char key[128];
+                char val[512];
+                size_t kn = 0, vn = 0;
+                while (*bp == ' ' || *bp == '\t') bp++;
+                if (!*bp) break;
+                if (*bp == '[') {
+                    bp++;
+                    while (*bp && *bp != ']' && kn + 1 < sizeof(key)) key[kn++] = *bp++;
+                    key[kn] = 0;
+                    if (*bp == ']') bp++;
+                    while (*bp == ' ' || *bp == '\t') bp++;
+                    if (*bp != '=') return 1;
+                    bp++;
+                } else {
+                    snprintf(key, sizeof(key), "%d", idx++);
+                }
+                if (*bp == '\'' || *bp == '"') {
+                    char q = *bp++;
+                    while (*bp && *bp != q && vn + 1 < sizeof(val)) val[vn++] = *bp++;
+                    if (*bp == q) bp++;
+                } else {
+                    while (*bp && *bp != ' ' && *bp != '\t' && vn + 1 < sizeof(val)) val[vn++] = *bp++;
+                }
+                val[vn] = 0;
+                {
+                    char flat[192];
+                    if (snprintf(flat, sizeof(flat), "%s[%s]", name, key) >= (int)sizeof(flat)) return 1;
+                    if (lb_var_set(ctx, flat, val, do_export ? 1 : 0) != 0) return 1;
+                }
+            }
+        } else if (eq) {
+            /* m[k]=v or name=value */
+            char flat[192];
+            size_t fn = (size_t)(eq - argv[i]);
+            if (fn + 1 > sizeof(flat)) return 1;
+            memcpy(flat, argv[i], fn);
+            flat[fn] = 0;
+            if (lb_var_set(ctx, flat, eq + 1, do_export ? 1 : 0) != 0) return 1;
+            if (do_readonly && lb_var_readonly(ctx, flat) != 0) return 1;
+            continue;
         } else if (do_export) {
             if (lb_var_export(ctx, name) != 0) return 1;
         } else {

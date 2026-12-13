@@ -31,12 +31,56 @@ static int is_assign(const char *s) {
     size_t i = 0;
     if (!s || !((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z') || s[0] == '_'))
         return 0;
-    for (i = 1; s[i] && s[i] != '='; i++) {
+    for (i = 1; s[i] && s[i] != '=' && s[i] != '['; i++) {
         char c = s[i];
         if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
             return 0;
     }
+    if (s[i] == '[') {
+        i++;
+        while (s[i] && s[i] != ']') i++;
+        if (s[i] != ']') return 0;
+        i++;
+    }
     return s[i] == '=';
+}
+
+static int apply_array_init(lb_ctx_t *ctx, const char *name, const char *body, int export_mode) {
+    /* body is inside (...); support "x y" and "[k]=v ..." flat keys name[k] */
+    const char *p = body;
+    int idx = 0;
+    while (*p) {
+        char key[128];
+        char val[512];
+        size_t kn = 0, vn = 0;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        if (*p == '[') {
+            p++;
+            while (*p && *p != ']' && kn + 1 < sizeof(key)) key[kn++] = *p++;
+            key[kn] = 0;
+            if (*p == ']') p++;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p != '=') return -1;
+            p++;
+        } else {
+            snprintf(key, sizeof(key), "%d", idx++);
+        }
+        if (*p == '\'' || *p == '"') {
+            char q = *p++;
+            while (*p && *p != q && vn + 1 < sizeof(val)) val[vn++] = *p++;
+            if (*p == q) p++;
+        } else {
+            while (*p && *p != ' ' && *p != '\t' && vn + 1 < sizeof(val)) val[vn++] = *p++;
+        }
+        val[vn] = 0;
+        {
+            char flat[192];
+            if (snprintf(flat, sizeof(flat), "%s[%s]", name, key) >= (int)sizeof(flat)) return -1;
+            if (lb_var_set(ctx, flat, val, export_mode) != 0) return -1;
+        }
+    }
+    return 0;
 }
 
 static int apply_assign(lb_ctx_t *ctx, const char *kv, int export_mode) {
@@ -48,6 +92,19 @@ static int apply_assign(lb_ctx_t *ctx, const char *kv, int export_mode) {
     if (n + 1 > sizeof(name)) return -1;
     memcpy(name, kv, n);
     name[n] = 0;
+    if (eq[1] == '(' && kv[strlen(kv) - 1] == ')') {
+        char body[1024];
+        size_t bl = strlen(eq + 2);
+        if (bl > 0) bl--; /* drop closing ) */
+        if (bl >= sizeof(body)) return -1;
+        memcpy(body, eq + 2, bl);
+        body[bl] = 0;
+        if (lb_var_set(ctx, name, "", export_mode) != 0) {
+            lb_puts_fd(ctx->fd_err, "lazybox: readonly variable\n");
+            return -1;
+        }
+        return apply_array_init(ctx, name, body, export_mode);
+    }
     if (lb_var_set(ctx, name, eq + 1, export_mode) != 0) {
         lb_puts_fd(ctx->fd_err, "lazybox: readonly variable\n");
         return -1;
@@ -219,6 +276,21 @@ static int open_redir_target(lb_ctx_t *ctx, lb_redir_t *rd, int flags) {
     int n = 0, cap = 0;
     char path[LB_PATH_MAX];
     int fd;
+    if (rd->target && (rd->target[0] == '<' || rd->target[0] == '>') && rd->target[1] == '(') {
+        char *w = malloc(strlen(rd->target) + 1);
+        if (!w) return -1;
+        strcpy(w, rd->target);
+        if (resolve_procsub(ctx, &w) != 0) {
+            free(w);
+            return -1;
+        }
+        if (lb_path_resolve(ctx, w, path, sizeof(path)) != 0) {
+            free(w);
+            return -1;
+        }
+        free(w);
+        return lb_open(path, flags, 0666);
+    }
     if (lb_expand_word(ctx, rd->target, rd->quoted, &vals, &n, &cap) != 0) return -1;
     if (n != 1) {
         lb_puts_fd(ctx->fd_err, "lazybox: ambiguous redirect\n");

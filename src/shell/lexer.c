@@ -474,7 +474,20 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
             char *text = NULL;
             unsigned char *quoted = NULL;
             size_t len = 0, cap = 0;
-            while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && !is_word_break_ex(p, in_dbr)) {
+            while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') {
+                /* name=(...) array assignment: keep parentheses inside the word (quoted so IFS
+                 * does not split on spaces inside the list). */
+                if (*p == '(' && len > 0 && text[len - 1] == '=') {
+                    int depth = 0;
+                    do {
+                        if (*p == '(') depth++;
+                        else if (*p == ')') depth--;
+                        if (word_add(&text, &quoted, &len, &cap, *p, 1) != 0) goto oom_word;
+                        p++;
+                    } while (*p && depth > 0);
+                    continue;
+                }
+                if (is_word_break_ex(p, in_dbr)) break;
                 if (*p == '\'') {
                     p++;
                     while (*p && *p != '\'') {
