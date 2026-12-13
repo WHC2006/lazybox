@@ -1076,8 +1076,14 @@ int lb_applet_popmaildir(lb_ctx_t *ctx, int argc, char **argv) {
     if (lb_path_resolve(ctx, argv[2], src, sizeof(src)) != 0) return 1;
     text = read_path(src, &n);
     if (!text) return fail_cmd(ctx, "popmaildir");
-    if (strlen(dir) + 3 > sizeof(dest)) return 1;
-    snprintf(dest, sizeof(dest), "%s/1", dir);
+    {
+        size_t dlen = strlen(dir);
+        if (dlen + 3 > sizeof(dest)) return 1;
+        memcpy(dest, dir, dlen);
+        dest[dlen] = '/';
+        dest[dlen + 1] = '1';
+        dest[dlen + 2] = 0;
+    }
     if (write_path(dest, text, n) != 0) {
         free(text);
         return fail_cmd(ctx, "popmaildir");

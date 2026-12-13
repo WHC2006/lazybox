@@ -89,7 +89,7 @@ static int tar_add_dir(lb_mbuf_t *b, lb_ctx_t *ctx, const char *fs_path, const c
         char child_fs[LB_PATH_MAX], child_name[LB_PATH_MAX];
         if (strcmp(ent.name, ".") == 0 || strcmp(ent.name, "..") == 0) continue;
         if (lb_path_join(fs_path, ent.name, child_fs, sizeof(child_fs)) != 0) continue;
-        snprintf(child_name, sizeof(child_name), "%s/%s", name, ent.name);
+        if (lb_path_join(name, ent.name, child_name, sizeof(child_name)) != 0) continue;
         if (tar_add(b, ctx, child_fs, child_name, depth + 1) != 0) {
             lb_closedir(d);
             return -1;

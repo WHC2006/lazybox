@@ -372,12 +372,20 @@ int lb_path_resolve(const lb_ctx_t *ctx, const char *in, char *out, size_t n) {
     if (kind == PATH_ROOT) {
         char drive = 0;
         const char *rest = slash;
+        size_t rlen;
         while (rest[0] == '/') rest++;
+        rlen = strlen(rest);
         if (is_drive_letter(ctx->cwd[0]) && ctx->cwd[1] == ':') drive = ctx->cwd[0];
         if (!drive) {
-            snprintf(built, sizeof(built), "/%s", rest);
+            if (1 + rlen + 1 > sizeof(built)) return -1;
+            built[0] = '/';
+            memcpy(built + 1, rest, rlen + 1);
         } else {
-            snprintf(built, sizeof(built), "%c:/%s", drive, rest);
+            if (3 + rlen + 1 > sizeof(built)) return -1;
+            built[0] = drive;
+            built[1] = ':';
+            built[2] = '/';
+            memcpy(built + 3, rest, rlen + 1);
         }
     } else if (kind == PATH_DRIVE_REL) {
         const char *base = drive_cwd_get(ctx, slash[0]);
@@ -407,8 +415,13 @@ int lb_path_resolve(const lb_ctx_t *ctx, const char *in, char *out, size_t n) {
         /* Collapse ///foo to /foo on POSIX too. */
         if (kind == PATH_ROOT) {
             const char *rest = slash;
+            size_t rlen;
             while (rest[0] == '/') rest++;
-            snprintf(built, sizeof(built), "/%s", rest);
+            rlen = strlen(rest);
+            /* '/' + rest + NUL must fit; avoid -Wformat-truncation under -O1. */
+            if (1 + rlen + 1 > sizeof(built)) return -1;
+            built[0] = '/';
+            memcpy(built + 1, rest, rlen + 1);
         } else {
             if (strlen(slash) + 1 > sizeof(built)) return -1;
             memcpy(built, slash, strlen(slash) + 1);
