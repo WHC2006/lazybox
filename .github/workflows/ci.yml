@@ -106,4 +106,10 @@ jobs:
             cd "$(cygpath -u "$GITHUB_WORKSPACE")"
           fi
           export LB_RUN=
+          # Prefer the real Windows temp dir (exists) over a missing drive /tmp.
+          if [ -n "${TEMP:-}" ] && command -v cygpath >/dev/null 2>&1; then
+            export TMPDIR="$(cygpath -u "$TEMP")"
+            export TMP="$TMPDIR"
+          fi
+          ./lazybox.exe mktemp -d
           CORPUS_WIN=1 bash tests/corpus_real.sh ./lazybox.exe

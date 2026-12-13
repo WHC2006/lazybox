@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "packio.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -348,7 +349,12 @@ int lb_applet_mktemp(lb_ctx_t *ctx, int argc, char **argv) {
         }
     }
     if (!tmpdir) {
-        if (lb_ctx_env_get(ctx, "TMPDIR", &tmpdir) != 0 || !tmpdir || !tmpdir[0]) tmpdir = "/tmp";
+        if (lb_ctx_env_get(ctx, "TMPDIR", &tmpdir) != 0 || !tmpdir || !tmpdir[0]) {
+            if (lb_ctx_env_get(ctx, "TMP", &tmpdir) != 0 || !tmpdir || !tmpdir[0]) {
+                if (lb_ctx_env_get(ctx, "TEMP", &tmpdir) != 0 || !tmpdir || !tmpdir[0])
+                    tmpdir = "/tmp";
+            }
+        }
     }
     if (!src) {
         snprintf(built, sizeof(built), "%s/%sXXXXXX", tmpdir, prefix);
@@ -382,6 +388,7 @@ int lb_applet_mktemp(lb_ctx_t *ctx, int argc, char **argv) {
             }
         }
         if (lb_stat(path, &st) == 0) continue;
+        lb_pack_mkdir_parents(path);
         if (directory) {
             if (lb_mkdir(path) != 0) continue;
         } else {
