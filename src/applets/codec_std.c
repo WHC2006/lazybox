@@ -744,6 +744,7 @@ static int lz_decode_body(lzs_t *s, lzd_t *z, unsigned char *dict, size_t dict_c
             if (s->state >= 7) {
                 unsigned matchByte;
                 unsigned offs = 0x100;
+                if (s->rep0 >= *dn) return -1;
                 matchByte = dict[*dn - s->rep0 - 1];
                 do {
                     unsigned matchBit = (matchByte >> 7) & 1;
@@ -822,6 +823,7 @@ static int lz_decode_body(lzs_t *s, lzd_t *z, unsigned char *dict, size_t dict_c
                 if (s->rep0 == 0xffffffffu) break;
             }
             while (len-- && !(sized && produced >= want)) {
+                if (*dn >= dict_cap || s->rep0 >= *dn) return -1;
                 dict[*dn] = dict[*dn - s->rep0 - 1];
                 (*dn)++;
                 produced++;

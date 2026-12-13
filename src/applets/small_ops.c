@@ -1335,14 +1335,15 @@ static void b64_encode(lb_ctx_t *ctx, const unsigned char *data, size_t n) {
 }
 
 static int b64_decode(lb_ctx_t *ctx, const unsigned char *data, size_t n) {
-    int val = 0, bits = 0;
+    unsigned val = 0;
+    int bits = 0;
     size_t i;
     for (i = 0; i < n; i++) {
         int d;
         if (data[i] == '=' || isspace(data[i])) continue;
         d = b64_val(data[i]);
         if (d < 0) return 1;
-        val = (val << 6) | d;
+        val = (val << 6) | (unsigned)d;
         bits += 6;
         if (bits >= 8) {
             unsigned char c;

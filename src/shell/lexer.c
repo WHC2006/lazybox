@@ -94,9 +94,11 @@ static int unclosed_subst(const char *text, const unsigned char *quoted) {
     return 0;
 }
 
-static int is_word_break(const char *p) {
-    if (*p == '|' || *p == '<' || *p == '>' || *p == ';') return 1;
-    if (*p == '&' || *p == '(' || *p == ')') return 1;
+static int is_word_break_ex(const char *p, int in_dbr) {
+    if (*p == '<' || *p == '>' || *p == ';') return 1;
+    if (*p == '&') return 1;
+    if (*p == '|') return !in_dbr;
+    if (*p == '(' || *p == ')') return !in_dbr;
     return 0;
 }
 
@@ -201,6 +203,7 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
     const char *p = line;
     int pending[16];
     int npend = 0;
+    int in_dbr = 0;
     memset(out, 0, sizeof(*out));
     while (*p) {
         while (*p == ' ' || *p == '\t' || *p == '\r') p++;
@@ -266,12 +269,12 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
             }
             continue;
         }
-        if (*p == '(') {
+        if (*p == '(' && !in_dbr) {
             if (push_tok(out, TOK_LPAREN, NULL, NULL) != 0) goto oom;
             p++;
             continue;
         }
-        if (*p == ')') {
+        if (*p == ')' && !in_dbr) {
             if (push_tok(out, TOK_RPAREN, NULL, NULL) != 0) goto oom;
             p++;
             continue;
@@ -304,11 +307,14 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
             if (p[1] == '|') {
                 if (push_tok(out, TOK_OR, NULL, NULL) != 0) goto oom;
                 p += 2;
-            } else {
+                continue;
+            }
+            if (!in_dbr) {
                 if (push_tok(out, TOK_PIPE, NULL, NULL) != 0) goto oom;
                 p++;
+                continue;
             }
-            continue;
+            /* inside [[ ]]: '|' is part of a regex word */
         }
         if (*p == '<' && p[1] == '&') {
             char *fd = malloc(2);
@@ -445,7 +451,7 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
             char *text = NULL;
             unsigned char *quoted = NULL;
             size_t len = 0, cap = 0;
-            while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && !is_word_break(p)) {
+            while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && !is_word_break_ex(p, in_dbr)) {
                 if (*p == '\'') {
                     p++;
                     while (*p && *p != '\'') {
@@ -531,6 +537,8 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
                 free(quoted);
                 goto oom;
             }
+            if (strcmp(text, "[[") == 0) in_dbr = 1;
+            else if (strcmp(text, "]]") == 0) in_dbr = 0;
             if (npend && pending[npend - 1] == out->n - 1) {
                 /* pending stored the index the delimiter word would occupy */
             }

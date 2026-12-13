@@ -1,5 +1,6 @@
 #include "sh.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -367,12 +368,13 @@ static long arith_primary(arith_t *a) {
         int op = a->s[a->i];
         a->i++;
         v = arith_primary(a);
-        if (op == '-') return -v;
+        if (op == '-') return (long)(0UL - (unsigned long)v);
         if (op == '!') return !v;
-        if (op == '~') return ~v;
+        if (op == '~') return (long)~(unsigned long)v;
         return v;
     }
     if (a->s[a->i] >= '0' && a->s[a->i] <= '9') {
+        unsigned long uv = 0;
         if (a->s[a->i] == '0' && (a->s[a->i + 1] == 'x' || a->s[a->i + 1] == 'X')) {
             a->i += 2;
             if (!((a->s[a->i] >= '0' && a->s[a->i] <= '9') ||
@@ -385,25 +387,26 @@ static long arith_primary(arith_t *a) {
                    (a->s[a->i] >= 'a' && a->s[a->i] <= 'f') ||
                    (a->s[a->i] >= 'A' && a->s[a->i] <= 'F')) {
                 char c = a->s[a->i++];
-                int d = c >= '0' && c <= '9' ? c - '0' : (c >= 'a' ? c - 'a' + 10 : c - 'A' + 10);
-                v = v * 16 + d;
+                unsigned d = c >= '0' && c <= '9' ? (unsigned)(c - '0')
+                                                  : (c >= 'a' ? (unsigned)(c - 'a' + 10) : (unsigned)(c - 'A' + 10));
+                uv = uv * 16UL + d;
             }
-            return v;
+            return (long)uv;
         }
         if (a->s[a->i] == '0' && a->s[a->i + 1] >= '0' && a->s[a->i + 1] <= '9') {
             a->i++;
             while (a->s[a->i] >= '0' && a->s[a->i] <= '7') {
-                v = v * 8 + (a->s[a->i] - '0');
+                uv = uv * 8UL + (unsigned long)(a->s[a->i] - '0');
                 a->i++;
             }
             if (a->s[a->i] >= '0' && a->s[a->i] <= '9') a->err = 1;
-            return v;
+            return (long)uv;
         }
         while (a->s[a->i] >= '0' && a->s[a->i] <= '9') {
-            v = v * 10 + (a->s[a->i] - '0');
+            uv = uv * 10UL + (unsigned long)(a->s[a->i] - '0');
             a->i++;
         }
-        return v;
+        return (long)uv;
     }
     if (name_start(a->s[a->i]) || a->s[a->i] == '$') {
         char name[128];
@@ -443,7 +446,8 @@ static long arith_term(arith_t *a) {
                 if (!a->noeval) a->err = 1;
                 return 0;
             }
-            v /= r;
+            if (v == LONG_MIN && r == -1) v = LONG_MIN;
+            else v /= r;
         } else if (a->s[a->i] == '%' && a->s[a->i + 1] != '=') {
             a->i++;
             r = arith_primary(a);
@@ -451,7 +455,8 @@ static long arith_term(arith_t *a) {
                 if (!a->noeval) a->err = 1;
                 return 0;
             }
-            v %= r;
+            if (v == LONG_MIN && r == -1) v = 0;
+            else v %= r;
         } else {
             break;
         }
@@ -465,10 +470,10 @@ static long arith_add(arith_t *a) {
         arith_skip(a);
         if (a->s[a->i] == '+' && a->s[a->i + 1] != '=' && a->s[a->i + 1] != '+') {
             a->i++;
-            v += arith_term(a);
+            v = (long)((unsigned long)v + (unsigned long)arith_term(a));
         } else if (a->s[a->i] == '-' && a->s[a->i + 1] != '=' && a->s[a->i + 1] != '-') {
             a->i++;
-            v -= arith_term(a);
+            v = (long)((unsigned long)v - (unsigned long)arith_term(a));
         } else {
             break;
         }
@@ -479,13 +484,18 @@ static long arith_add(arith_t *a) {
 static long arith_shift(arith_t *a) {
     long v = arith_add(a);
     for (;;) {
+        unsigned long bits = (unsigned long)(sizeof(long) * CHAR_BIT);
+        long sh;
         arith_skip(a);
         if (a->s[a->i] == '<' && a->s[a->i + 1] == '<' && a->s[a->i + 2] != '=') {
             a->i += 2;
-            v <<= arith_add(a);
+            sh = arith_add(a);
+            /* bash-like: shift count modulo word width via unsigned wrap */
+            v = (long)((unsigned long)v << ((unsigned long)sh % bits));
         } else if (a->s[a->i] == '>' && a->s[a->i + 1] == '>' && a->s[a->i + 2] != '=') {
             a->i += 2;
-            v >>= arith_add(a);
+            sh = arith_add(a);
+            v >>= (int)((unsigned long)sh % bits);
         } else {
             break;
         }
@@ -853,6 +863,17 @@ static int expand_brace(lb_ctx_t *ctx, const char *text, size_t *ip, unsigned ch
         while (name_char(text[i]) && nl + 1 < sizeof(name)) name[nl++] = text[i++];
     }
     name[nl] = 0;
+    /* ${name[index]} — flat keys like BASH_REMATCH[1] */
+    if (text[i] == '[') {
+        if (nl + 1 < sizeof(name)) name[nl++] = '[';
+        i++;
+        while (text[i] && text[i] != ']' && nl + 1 < sizeof(name)) name[nl++] = text[i++];
+        if (text[i] == ']' && nl + 1 < sizeof(name)) {
+            name[nl++] = ']';
+            i++;
+        }
+        name[nl] = 0;
+    }
     if (text[i] && text[i] != '}') {
         op = text[i];
         if ((op == ':' || op == '-' || op == '=' || op == '?' || op == '+' || op == '#' || op == '%') &&

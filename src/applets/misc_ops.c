@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <limits.h>
 #include <time.h>
 #if !defined(_WIN32)
 #include <sys/utsname.h>
@@ -565,7 +566,14 @@ static char *ex_mul(ex_t *e) {
             e->err = 1;
             return NULL;
         }
-        v = op[0] == '*' ? a * b : op[0] == '/' ? a / b : a % b;
+        if (op[0] == '/' && a == LLONG_MIN && b == -1) {
+            /* signed overflow is UB; wrap like two's-complement / bash $(( )) */
+            v = LLONG_MIN;
+        } else if (op[0] == '%' && a == LLONG_MIN && b == -1) {
+            v = 0;
+        } else {
+            v = op[0] == '*' ? a * b : op[0] == '/' ? a / b : a % b;
+        }
         free(l);
         free(r);
         l = ex_num_result(v);

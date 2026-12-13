@@ -1126,12 +1126,34 @@ static int dbracket_eval(lb_ctx_t *ctx, int argc, char **argv, int *status) {
     }
     if (argc == 3 && strcmp(argv[1], "=~") == 0) {
         regex_t re;
-        int ok;
-        if (regcomp(&re, argv[2], REG_EXTENDED | REG_NOSUB) != 0) {
+        regmatch_t pm[10];
+        int ok, k;
+        if (regcomp(&re, argv[2], REG_EXTENDED) != 0) {
             *status = 2;
             return *status;
         }
-        ok = regexec(&re, argv[0], 0, NULL, 0) == 0;
+        ok = regexec(&re, argv[0], 10, pm, 0) == 0;
+        for (k = 0; k < 10; k++) {
+            char key[32];
+            snprintf(key, sizeof(key), "BASH_REMATCH[%d]", k);
+            if (ok && pm[k].rm_so >= 0 && pm[k].rm_eo >= pm[k].rm_so) {
+                size_t n = (size_t)(pm[k].rm_eo - pm[k].rm_so);
+                char *cap = malloc(n + 1);
+                if (!cap) {
+                    regfree(&re);
+                    *status = 2;
+                    return *status;
+                }
+                memcpy(cap, argv[0] + pm[k].rm_so, n);
+                cap[n] = 0;
+                lb_var_set(ctx, key, cap, 0);
+                if (k == 0) lb_var_set(ctx, "BASH_REMATCH", cap, 0);
+                free(cap);
+            } else {
+                lb_var_set(ctx, key, "", 0);
+                if (k == 0) lb_var_set(ctx, "BASH_REMATCH", "", 0);
+            }
+        }
         regfree(&re);
         *status = ok ? 0 : 1;
         return *status;
