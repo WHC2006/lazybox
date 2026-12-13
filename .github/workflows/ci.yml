@@ -54,11 +54,14 @@ jobs:
           nm liblazybox-win.a | grep -E 'lb_mbuf_put' >/dev/null
       - name: test path
         run: |
+          set -eux
           export PATH="/ucrt64/bin:/usr/bin:$PATH"
           if command -v cygpath >/dev/null 2>&1; then
             cd "$(cygpath -u "$GITHUB_WORKSPACE")"
           fi
           export LB_RUN=
+          command -v cc || true
+          command -v gcc
           ls -la lazybox.exe liblazybox-win.a
           bash tests/path.sh ./lazybox.exe
       - name: test winpath

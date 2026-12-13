@@ -10,6 +10,8 @@ build-android/
 .profile-stamp.new
 build/
 build-win/
+.lb-path-*
+.lb-embed-*
 tests/corpus/raw/
 
 # Unused mbedTLS 3.x tree (build uses vendor/mbedtls228)
