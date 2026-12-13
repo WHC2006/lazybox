@@ -392,6 +392,27 @@ static int apply_redirs(lb_ctx_t *ctx, lb_cmd_t *cmd, stage_t *st) {
             st->own_err = 1;
             continue;
         }
+        if (rd->kind == RD_AND_OUT) {
+            int flags = LB_O_WRONLY | LB_O_CREAT | LB_O_TRUNC;
+            int d;
+            fd = open_redir_target(ctx, rd, flags);
+            if (fd < 0) {
+                lb_puts_fd(ctx->fd_err, "lazybox: cannot open output\n");
+                return -1;
+            }
+            d = lb_dup(fd);
+            if (d < 0) {
+                lb_close(fd);
+                return -1;
+            }
+            if (st->own_out) lb_close(st->fd_out);
+            if (st->own_err) lb_close(st->fd_err);
+            st->fd_out = fd;
+            st->own_out = 1;
+            st->fd_err = d;
+            st->own_err = 1;
+            continue;
+        }
         if (rd->kind == RD_IN) {
             fd = open_redir_target(ctx, rd, LB_O_RDONLY);
             if (fd < 0) {

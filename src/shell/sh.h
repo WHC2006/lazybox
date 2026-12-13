@@ -24,6 +24,8 @@ typedef enum {
     TOK_DSEMI,
     TOK_HDOC,
     TOK_HDOC_STRIP,
+    TOK_HSTR, /* <<< here-string */
+    TOK_AND_OUT, /* &> file / >& file (both stdout+stderr) */
     TOK_DUP,
     TOK_FD,
     TOK_END
@@ -52,6 +54,7 @@ typedef enum {
     RD_ERR,
     RD_ERR_APPEND,
     RD_ERR_TO_OUT,
+    RD_AND_OUT, /* &> / >& file: stdout+stderr to same file */
     RD_HDOC,
     RD_DUP,
     RD_FD

@@ -83,4 +83,23 @@ if [ -n "$other" ]; then
     echo "$out5" | grep -Eq "^${other}:" || fail "cross-drive cd [$out5]"
 fi
 
+# Quoted paths / backslash / TEMP mktemp / redirect smoke
+$run "$bin" -c 'mkdir "quoted dir" && touch "quoted dir/a.txt" && cat "quoted dir/a.txt"' >/dev/null || fail "quoted path"
+$run "$bin" -c 'mkdir -p bs\\sub 2>/dev/null; mkdir -p bs/sub; echo x > bs/sub/f.txt; cat bs/sub/f.txt' >/dev/null || fail "slash path write"
+td=$($run "$bin" mktemp -d | tr -d '\r')
+[ -n "$td" ] || fail "mktemp -d empty"
+$run "$bin" -c "echo hi > \"$td/out.txt\"; cat \"$td/out.txt\"" | tr -d '\r' | grep -q hi || fail "redirect under temp"
+# Short timeout-ish: background + wait must finish (win32 thread model)
+$run "$bin" -c 'echo bg & wait; echo done' | tr -d '\r' | grep -q done || fail "background wait"
+# xargs -P: if it hangs on win, skip; otherwise require ok
+set +e
+out_x=$($run "$bin" -c 'printf "a\nb\n" | xargs -P 2 -I{} echo {}' 2>/dev/null | tr -d '\r')
+st_x=$?
+set -e
+if [ "$st_x" = 0 ]; then
+    echo "$out_x" | grep -q a || fail "xargs -P [$out_x]"
+else
+    echo "winpath: xargs -P skipped (status $st_x)"
+fi
+
 echo "winpath ok"

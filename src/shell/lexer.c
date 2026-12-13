@@ -283,6 +283,11 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
             if (p[1] == '&') {
                 if (push_tok(out, TOK_AND, NULL, NULL) != 0) goto oom;
                 p += 2;
+            } else if (p[1] == '>') {
+                /* &> file — redirect stdout and stderr */
+                if (push_tok(out, TOK_AND_OUT, NULL, NULL) != 0) goto oom;
+                p += 2;
+                if (*p == '>') p++; /* &>> treated as &> for now */
             } else {
                 if (push_tok(out, TOK_AMP, NULL, NULL) != 0) goto oom;
                 p++;
@@ -352,6 +357,12 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
             continue;
         }
         if (*p == '<') {
+            if (p[1] == '<' && p[2] == '<') {
+                /* <<< word — here-string */
+                if (push_tok(out, TOK_HSTR, NULL, NULL) != 0) goto oom;
+                p += 3;
+                continue;
+            }
             if (p[1] == '<') {
                 lb_tok_kind hk = TOK_HDOC;
                 p += 2;
@@ -368,6 +379,26 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
             continue;
         }
         if (*p == '>' && p[1] == '&') {
+            /* >&N → dup; >& word (non-digit) → and-out like &> */
+            const char *q = p + 2;
+            while (*q == ' ' || *q == '\t') q++;
+            if (*q && *q >= '0' && *q <= '9') {
+                char *fd = malloc(2);
+                if (!fd) goto oom;
+                fd[0] = '1';
+                fd[1] = 0;
+                if (push_tok(out, TOK_DUP, fd, NULL) != 0) {
+                    free(fd);
+                    goto oom;
+                }
+                p += 2;
+                continue;
+            }
+            if (*q == '-' || (*q && *q != '\n' && *q != ';' && *q != '|' && *q != '&')) {
+                if (push_tok(out, TOK_AND_OUT, NULL, NULL) != 0) goto oom;
+                p += 2;
+                continue;
+            }
             char *fd = malloc(2);
             if (!fd) goto oom;
             fd[0] = '1';
@@ -488,6 +519,74 @@ int lb_lex(const char *line, lb_toklist_t *out, char *err, size_t errn) {
                     continue;
                 }
                 if (is_word_break_ex(p, in_dbr)) break;
+                /* $'...' ANSI-C quoting */
+                if (*p == '$' && p[1] == '\'') {
+                    p += 2;
+                    while (*p && *p != '\'') {
+                        unsigned char ch;
+                        if (*p == '\\' && p[1]) {
+                            p++;
+                            switch (*p) {
+                            case 'n': ch = '\n'; p++; break;
+                            case 't': ch = '\t'; p++; break;
+                            case 'r': ch = '\r'; p++; break;
+                            case 'a': ch = '\a'; p++; break;
+                            case 'b': ch = '\b'; p++; break;
+                            case 'f': ch = '\f'; p++; break;
+                            case 'v': ch = '\v'; p++; break;
+                            case '\\': ch = '\\'; p++; break;
+                            case '\'': ch = '\''; p++; break;
+                            case '"': ch = '"'; p++; break;
+                            case 'e':
+                            case 'E': ch = 0x1b; p++; break;
+                            case 'x': {
+                                int v = 0, nd = 0;
+                                p++;
+                                while (nd < 2 && ((*p >= '0' && *p <= '9') ||
+                                                   (*p >= 'a' && *p <= 'f') ||
+                                                   (*p >= 'A' && *p <= 'F'))) {
+                                    v <<= 4;
+                                    if (*p >= '0' && *p <= '9') v |= *p - '0';
+                                    else if (*p >= 'a' && *p <= 'f') v |= *p - 'a' + 10;
+                                    else v |= *p - 'A' + 10;
+                                    p++;
+                                    nd++;
+                                }
+                                ch = (unsigned char)v;
+                                break;
+                            }
+                            case '0': case '1': case '2': case '3':
+                            case '4': case '5': case '6': case '7': {
+                                int v = 0, nd = 0;
+                                while (nd < 3 && *p >= '0' && *p <= '7') {
+                                    v = v * 8 + (*p - '0');
+                                    p++;
+                                    nd++;
+                                }
+                                ch = (unsigned char)v;
+                                break;
+                            }
+                            default:
+                                ch = (unsigned char)*p;
+                                p++;
+                                break;
+                            }
+                            if (word_add(&text, &quoted, &len, &cap, (char)ch, 1) != 0) goto oom_word;
+                            continue;
+                        }
+                        if (word_add(&text, &quoted, &len, &cap, *p, 1) != 0) goto oom_word;
+                        p++;
+                    }
+                    if (*p != '\'') {
+                        snprintf(err, errn, "unterminated quote");
+                        free(text);
+                        free(quoted);
+                        lb_toklist_free(out);
+                        return -1;
+                    }
+                    p++;
+                    continue;
+                }
                 if (*p == '\'') {
                     p++;
                     while (*p && *p != '\'') {

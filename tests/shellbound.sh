@@ -118,4 +118,20 @@ if $run "$bin" -c 'true && ; echo $?' >/dev/null 2>&1; then
     fail "empty and accepted"
 fi
 
+# &> redirects stdout and stderr (syntax exercised inside lazybox -c)
+$run "$bin" -c '{ echo out; echo err >&2; } &> and_out.txt; cat and_out.txt' >"$root/and_cap.txt" || fail "ampersand-gt"
+got=$(tr -d '\r' <"$root/and_cap.txt")
+echo "$got" | grep -q out || fail "&> missing stdout [$got]"
+echo "$got" | grep -q err || fail "&> missing stderr [$got]"
+
+# <<< here-string
+out=$($run "$bin" -c "cat <<< 'hello'" | trim)
+[ "$out" = "hello" ] || fail "here-string [$out]"
+
+# $'...' ANSI-C quoting (\\ so the outer shell keeps \t / \x for lazybox)
+out=$($run "$bin" -c "printf %s \$'x\\ty'" | trim)
+[ "$out" = "$(printf 'x\ty')" ] || fail "ansi-c tab [$out]"
+out=$($run "$bin" -c "printf %s \$'\\x41'" | trim)
+[ "$out" = "A" ] || fail "ansi-c hex [$out]"
+
 echo shellbound ok
