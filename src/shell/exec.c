@@ -1003,8 +1003,25 @@ static int exec_stmt(lb_ctx_t *ctx, lb_stmt_t *st);
 typedef struct {
     lb_ctx_t *ctx;
     lb_stmt_t *st;
+    lb_list_t *owned;
     int *status;
 } bg_arg_t;
+
+/* The parser frees the script as soon as the foreground list finishes, so a
+ * background job cannot keep a pointer into that tree. */
+static lb_list_t *clone_one_stmt(lb_stmt_t *st) {
+    lb_list_t src;
+    lb_stmt_t *items[1];
+    lb_conn_t conns[1];
+    if (!st) return NULL;
+    memset(&src, 0, sizeof(src));
+    items[0] = st;
+    conns[0] = CONN_SEQ;
+    src.items = items;
+    src.conns = conns;
+    src.n = 1;
+    return lb_list_clone(&src);
+}
 
 static void bg_thread(void *arg) {
     bg_arg_t *b = arg;
@@ -1056,6 +1073,10 @@ static void bg_thread(void *arg) {
     (void)have_work;
     ctx->exit_requested = saved_req;
     ctx->exit_code = saved_code;
+    if (b->owned) {
+        lb_list_free(b->owned);
+        free(b->owned);
+    }
     free(b);
 }
 
@@ -1078,10 +1099,21 @@ static int start_background(lb_ctx_t *ctx, lb_stmt_t *st) {
     if (nj->cmd) strcpy(nj->cmd, "job");
     arg = calloc(1, sizeof(*arg));
     if (!arg) return 1;
+    arg->owned = clone_one_stmt(st);
+    if (!arg->owned || arg->owned->n < 1) {
+        if (arg->owned) {
+            lb_list_free(arg->owned);
+            free(arg->owned);
+        }
+        free(arg);
+        return 1;
+    }
     arg->ctx = ctx;
-    arg->st = st;
+    arg->st = arg->owned->items[0];
     arg->status = &nj->status;
     if (lb_thread_create(&th, bg_thread, arg) != 0) {
+        lb_list_free(arg->owned);
+        free(arg->owned);
         free(arg);
         return 1;
     }
