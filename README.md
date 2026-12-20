@@ -178,12 +178,19 @@ The shell covers pipelines, redirections, `;`, `&&`, `||`, variables, `if`, `for
 ## Embedding
 
 Public headers are [include/lazybox.h](include/lazybox.h) and [include/lb_pal.h](include/lb_pal.h).
+Build `liblazybox.a` (host), `liblazybox-win.a` (`make windows`), or `liblazybox-android.a` (`make android`), then `make install-lib PREFIX=…` to install headers and libraries.
 
 - `lb_shell_new` creates a shell. `opts->cwd` sets the initial virtual directory.
-- `lb_shell_run` captures stdout and stderr separately.
-- `lb_shell_capture` runs a command in a directory and returns stdout and stderr together, in write order. `max_out` of 0 means 512 KiB. Output past the limit is discarded and `truncated` is set.
-- `lb_shell_run_fds` runs a command on explicit descriptors.
+- `lb_shell_run` captures stdout and stderr separately (non-interactive single command).
+- `lb_shell_capture` runs a command in a directory and returns stdout and stderr together, in write order. `max_out` of 0 means 512 KiB. Output past the limit is discarded and `truncated` is set. Non-interactive.
+- `lb_shell_run_fds` runs a command on explicit descriptors (non-interactive single command).
+- `lb_shell_run_argv` / `lb_shell_run_file` run a shell argv vector or script (covers `sh -c`, `-s`, and interactive stdin when the fd is a tty).
+- `lb_dispatch_main(argc, argv)` is the multicall entry used by the standalone binary. Hosts that want a single-file PTY slave can exec themselves and forward to this (for example `hermit --lazybox-sh …`).
 - `lb_applet_run` runs one registered applet.
 - `lb_shell_free` releases the shell.
+
+### Concurrency
+
+Each `lb_shell_t` is independent. Call `lb_pal_init()` once per process before other PAL use (`lb_dispatch_main` does this). Do not share one `lb_shell_t` across threads. Parallel embedders should create one shell (or one `lb_dispatch_main` process) per concurrent job. Interactive PTY job control belongs in a **separate process** with a real tty slave — do not run an interactive REPL on the agent thread via `lb_shell_run_fds`.
 
 Paths at the platform boundary are UTF-8 and use `/`. On Windows, the path layer keeps drive roots (`D:/`), UNC/`\\?\` prefixes, binds root-absolute paths like `/tmp` to the current logical drive, and tracks per-drive cwd for `D:foo` forms. Applets return a status code and write through the descriptors bound to the current shell context. Library initialization does not change the host standard streams. The standalone program sets binary standard streams itself.

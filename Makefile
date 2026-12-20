@@ -49,7 +49,7 @@ endif
 # Shared helpers: src/common/*.c — do not grow legacy *_ops.c / align_*.c.
 COMMON_SRC := $(sort $(wildcard src/common/*.c))
 APPLET_SRC := $(sort $(wildcard src/applets/*.c))
-CORE = src/path.c src/runtime.c $(SHELL_SRC) src/shell/vars.c \
+CORE = src/path.c src/runtime.c src/dispatch.c $(SHELL_SRC) src/shell/vars.c \
 	$(COMMON_SRC) $(APPLET_SRC)
 TRE = vendor/tre-regex/regcomp.c vendor/tre-regex/regexec.c \
 	vendor/tre-regex/regerror.c vendor/tre-regex/tre-mem.c
@@ -70,7 +70,7 @@ ANDROID_OBJS = $(patsubst %.c,build-android/%.o,$(HOST_SRC))
 MAIN_OBJ = build/src/main.o
 MAIN_WIN_OBJ = build-win/src/main.o
 
-.PHONY: all windows android clean check check-san check-windows check-docker docker docker-multi core shell basic full check-profiles check-werror fuzz-smoke check-embed-soak
+.PHONY: all windows android clean check check-san check-windows check-docker docker docker-multi core shell basic full check-profiles check-werror fuzz-smoke check-embed-soak install-lib
 
 ANDROID_AR ?= $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
 
@@ -130,6 +130,17 @@ android: lazybox-android liblazybox-android.a
 
 lazybox-android: $(HOST_SRC) src/main.c .profile-stamp
 	$(ANDROID_CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c $(SECTION_LD) -pthread -lm
+
+# Install public headers + static libraries for host embedders (e.g. hermit).
+PREFIX ?= /usr/local
+DESTDIR ?=
+install-lib: liblazybox.a
+	install -d "$(DESTDIR)$(PREFIX)/include/lazybox"
+	install -m 644 include/lazybox.h include/lb_pal.h "$(DESTDIR)$(PREFIX)/include/lazybox/"
+	install -d "$(DESTDIR)$(PREFIX)/lib"
+	install -m 644 liblazybox.a "$(DESTDIR)$(PREFIX)/lib/"
+	@if [ -f liblazybox-win.a ]; then install -m 644 liblazybox-win.a "$(DESTDIR)$(PREFIX)/lib/"; fi
+	@if [ -f liblazybox-android.a ]; then install -m 644 liblazybox-android.a "$(DESTDIR)$(PREFIX)/lib/"; fi
 
 liblazybox-android.a: $(ANDROID_OBJS)
 	$(ANDROID_AR) rcs $@ $(ANDROID_OBJS)
