@@ -535,6 +535,12 @@ static lb_stmt_t *parse_stmt(parse_t *ps, int cmdstart) {
             else if (cur(ps)->kind == TOK_OR) piece = "||";
             else if (cur(ps)->kind == TOK_LPAREN) piece = "(";
             else if (cur(ps)->kind == TOK_RPAREN) piece = ")";
+            else if (cur(ps)->kind == TOK_IN) piece = "<";
+            else if (cur(ps)->kind == TOK_OUT) piece = ">";
+            else if (cur(ps)->kind == TOK_APPEND) piece = ">>";
+            else if (cur(ps)->kind == TOK_HDOC) piece = "<<";
+            else if (cur(ps)->kind == TOK_ERR) piece = ">";
+            else if (cur(ps)->kind == TOK_AND_OUT) piece = "&";
             else if (cur(ps)->kind == TOK_NL) piece = " ";
             else piece = " ";
             if (!piece) piece = " ";
@@ -550,7 +556,10 @@ static lb_stmt_t *parse_stmt(parse_t *ps, int cmdstart) {
                 }
                 expr = nx;
             }
-            if (len) expr[len++] = ' ';
+            /* keep >= and <= glued: lexer splits them into > and =N */
+            if (len && !(piece[0] == '=' && len > 0 &&
+                         (expr[len - 1] == '>' || expr[len - 1] == '<')))
+                expr[len++] = ' ';
             memcpy(expr + len, piece, n);
             len += n;
             expr[len] = 0;
