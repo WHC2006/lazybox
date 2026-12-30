@@ -173,6 +173,7 @@ check:
 	sh tests/consolehw.sh ./lazybox
 	sh tests/opts.sh ./lazybox
 	sh tests/align.sh ./lazybox
+	sh tests/review_kerupt.sh ./lazybox
 	sh tests/corpus.sh ./lazybox
 	sh tests/corpus_real.sh ./lazybox
 
