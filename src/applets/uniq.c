@@ -72,7 +72,7 @@ int lb_applet_uniq(lb_ctx_t *ctx, int argc, char **argv) {
         }
         if (!onlydup || j - i > 1) {
             if (count) {
-                snprintf(prefix, sizeof(prefix), "%d ", j - i);
+                snprintf(prefix, sizeof(prefix), "%7d ", j - i);
                 lb_puts_fd(ctx->fd_out, prefix);
             }
             lb_puts_fd(ctx->fd_out, ls.lines[i]);

@@ -8,8 +8,28 @@
 static int field_wanted(const char *list, int idx) {
     const char *p = list;
     while (*p) {
-        int v = atoi(p);
-        if (v == idx) return 1;
+        int lo, hi;
+        char *end;
+        if (*p == '-') { /* -M : 1..M */
+            lo = 1;
+            hi = (int)strtol(p + 1, &end, 10);
+            p = end;
+        } else {
+            lo = (int)strtol(p, &end, 10);
+            p = end;
+            if (*p == '-') { /* N-M or N- */
+                p++;
+                if (*p >= '0' && *p <= '9') {
+                    hi = (int)strtol(p, &end, 10);
+                    p = end;
+                } else {
+                    hi = 1 << 30;
+                }
+            } else {
+                hi = lo;
+            }
+        }
+        if (idx >= lo && idx <= hi) return 1;
         while (*p && *p != ',') p++;
         if (*p == ',') p++;
     }

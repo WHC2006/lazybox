@@ -20,6 +20,26 @@ static int head_line(lb_ctx_t *ctx, const char *line, int lineno, void *ud) {
     return lb_puts_fd(ctx->fd_out, "\n") == 0 ? 0 : 1;
 }
 
+static int head_neg_run(lb_ctx_t *ctx, int fd, int drop) {
+    lb_lines_t ls;
+    int i, upto;
+    memset(&ls, 0, sizeof(ls));
+    if (lb_read_lines(fd, lb_collect_line, ctx, &ls) != 0) {
+        for (i = 0; i < ls.n; i++) free(ls.lines[i]);
+        free(ls.lines);
+        return 1;
+    }
+    upto = ls.n - drop;
+    if (upto < 0) upto = 0;
+    for (i = 0; i < upto; i++) {
+        lb_puts_fd(ctx->fd_out, ls.lines[i]);
+        lb_puts_fd(ctx->fd_out, "\n");
+    }
+    for (i = 0; i < ls.n; i++) free(ls.lines[i]);
+    free(ls.lines);
+    return 0;
+}
+
 int lb_applet_head(lb_ctx_t *ctx, int argc, char **argv) {
     lb_getopt_t g;
     int n, optind;
@@ -41,10 +61,19 @@ int lb_applet_head(lb_ctx_t *ctx, int argc, char **argv) {
             }
             fd = lb_open(path, LB_O_RDONLY, 0);
             if (fd < 0) {
+                char msg[LB_PATH_MAX + 64];
+                snprintf(msg, sizeof(msg), "head: cannot open '%s' for reading: %s\n",
+                         argv[fi], lb_last_error());
+                lb_puts_fd(ctx->fd_err, msg);
                 rc = 1;
                 continue;
             }
-            if (lb_ht_bytes >= 0) {
+            if (lb_ht_bytes >= 0 && lb_ht_neg) {
+                char *sub[2];
+                sub[0] = argv[0];
+                sub[1] = argv[fi];
+                if (lb_ht_copy_bytes(ctx, 2, sub, 1, lb_ht_bytes, 0) != 0) rc = 1;
+            } else if (lb_ht_bytes >= 0) {
                 char buf[4096];
                 int left = lb_ht_bytes;
                 while (left > 0) {
@@ -54,6 +83,8 @@ int lb_applet_head(lb_ctx_t *ctx, int argc, char **argv) {
                     lb_write_all(ctx->fd_out, buf, (size_t)r);
                     left -= r;
                 }
+            } else if (lb_ht_neg) {
+                if (head_neg_run(ctx, fd, n) != 0) rc = 1;
             } else {
                 one.limit = n;
                 one.stop = 0;
@@ -64,6 +95,7 @@ int lb_applet_head(lb_ctx_t *ctx, int argc, char **argv) {
         return rc;
     }
     if (lb_ht_bytes >= 0) return lb_ht_copy_bytes(ctx, argc, argv, optind, lb_ht_bytes, 0);
+    if (lb_ht_neg) return head_neg_run(ctx, ctx->fd_in, n);
     st.limit = n;
     st.stop = 0;
     return lb_foreach_input(ctx, argc, argv, optind, head_line, &st, NULL);

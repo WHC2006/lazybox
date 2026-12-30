@@ -2257,7 +2257,13 @@ int lb_applet_awk(lb_ctx_t *ctx, int argc, char **argv) {
             if (x == 2) g_do_exit = 1;
         }
     }
-    if (!g_do_exit) {
+    {
+        int has_main = 0, ri2;
+        for (ri2 = 0; ri2 < prog->nrules; ri2++) {
+            if (!prog->rules[ri2]->begin && !prog->rules[ri2]->end) has_main = 1;
+        }
+        /* awk 'BEGIN{...}' with no main rule and no files must not read stdin */
+        if (!g_do_exit && (has_main || nf > 0)) {
         int fi;
         for (fi = 0; fi <= nf && !g_do_exit; fi++) {
             reader_t rd;
@@ -2325,8 +2331,10 @@ int lb_applet_awk(lb_ctx_t *ctx, int argc, char **argv) {
             }
             if (nf > 0) lb_close(fd);
         }
+        }
     }
-    if (!g_do_exit) {
+    {
+        /* END rules run even after exit in BEGIN or a main rule */
         for (i = 0; i < prog->nrules; i++) {
             node_t *r = prog->rules[i];
             if (r->end) exec_node(r->b);

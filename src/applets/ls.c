@@ -203,6 +203,31 @@ static int list_dir(lb_ctx_t *ctx, const char *path, const ls_opt_t *opt, int de
         n++;
     }
     lb_closedir(dir);
+    if (opt->all && !opt->almost) {
+        /* PAL readdir omits . and ..; ls -a must show them (GNU/BusyBox) */
+        const char *dots[2] = {".", ".."};
+        int di;
+        for (di = 0; di < 2; di++) {
+            int exists = 0, j;
+            char *copy;
+            for (j = 0; j < n; j++) if (strcmp(ents[j].name, dots[di]) == 0) exists = 1;
+            if (exists) continue;
+            if (n == cap) {
+                int ncap = cap ? cap * 2 : 16;
+                ls_ent_t *nn = realloc(ents, (size_t)ncap * sizeof(ls_ent_t));
+                if (!nn) { rc = 1; break; }
+                ents = nn;
+                cap = ncap;
+            }
+            copy = malloc(strlen(dots[di]) + 1);
+            if (!copy) { rc = 1; break; }
+            strcpy(copy, dots[di]);
+            ents[n].name = copy;
+            ents[n].size = 0;
+            ents[n].mtime = 0;
+            n++;
+        }
+    }
     ls_sort = *opt;
     if (ents) qsort(ents, (size_t)n, sizeof(ls_ent_t), cmp_ls);
     if ((opt->columns || opt->across) && !opt->longfmt) {
@@ -241,7 +266,9 @@ static int list_dir(lb_ctx_t *ctx, const char *path, const ls_opt_t *opt, int de
         if (lb_path_join(path, ents[i].name, full, sizeof(full)) != 0) rc = 1;
         else if (!((opt->columns || opt->across) && !opt->longfmt) &&
                  print_one_follow(ctx, full, ents[i].name, opt, opt->follow) != 0) rc = 1;
-        if (opt->recursive && depth < 32 && lb_path_join(path, ents[i].name, full, sizeof(full)) == 0 &&
+        if (opt->recursive && depth < 32 && strcmp(ents[i].name, ".") != 0 &&
+            strcmp(ents[i].name, "..") != 0 &&
+            lb_path_join(path, ents[i].name, full, sizeof(full)) == 0 &&
             lb_stat(full, &st) == 0 && st.is_dir) {
             lb_puts_fd(ctx->fd_out, "\n");
             lb_puts_fd(ctx->fd_out, full);

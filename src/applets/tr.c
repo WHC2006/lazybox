@@ -101,10 +101,14 @@ int lb_applet_tr(lb_ctx_t *ctx, int argc, char **argv) {
     n1 = expand_set(argv[argi++], set1);
     if (!del) {
         if (argi >= argc) {
-            lb_puts_fd(ctx->fd_err, "tr: missing operand\n");
-            return 1;
+            if (!squeeze) {
+                lb_puts_fd(ctx->fd_err, "tr: missing operand\n");
+                return 1;
+            }
+            /* tr -s SET: squeeze repeats of SET, no translation */
+        } else {
+            n2 = expand_set(argv[argi], set2);
         }
-        n2 = expand_set(argv[argi], set2);
     }
     for (i = 0; i < 256; i++) {
         table[i] = (unsigned char)i;

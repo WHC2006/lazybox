@@ -935,38 +935,101 @@ static int dump_inputs(lb_ctx_t *ctx, int argc, char **argv, int start, int cano
 }
 
 int lb_applet_od(lb_ctx_t *ctx, int argc, char **argv) {
-    int i, chars = 0, hex = 0, start = 1;
+    /* od [-A n|d|x|o] [-t x1|x2|x4|c|d1|o1|a] [-c|-x|-o|-d] [-v] [FILE] */
+    int i, start = argc;
+    char addr_fmt = 'o'; /* GNU default: octal offset */
+    char type = 'o';     /* GNU default: -t o2 */
+    int width = 2;
+    size_t skip = 0;
+    long limit = -1;
     for (i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-c") == 0) {
-            chars = 1;
-            start = i + 1;
-        } else if (strcmp(argv[i], "-x") == 0) {
-            hex = 1;
-            start = i + 1;
+        const char *a = argv[i];
+        if (a[0] != '-' || !a[1] || strcmp(a, "-") == 0) { start = i; break; }
+        if (strcmp(a, "--") == 0) { start = i + 1; break; }
+        {
+            int j;
+            for (j = 1; a[j]; j++) {
+                if (a[j] == 'c') { type = 'c'; width = 1; }
+                else if (a[j] == 'x') { type = 'x'; width = 2; }
+                else if (a[j] == 'o') { type = 'o'; width = 2; }
+                else if (a[j] == 'd') { type = 'd'; width = 2; }
+                else if (a[j] == 'v') { /* show all, we always do */ }
+                else if (a[j] == 'A' || a[j] == 't' || a[j] == 'j' || a[j] == 'N') {
+                    const char *val = a[j + 1] ? a + j + 1 : (i + 1 < argc ? argv[++i] : NULL);
+                    if (!val) {
+                        lb_puts_fd(ctx->fd_err, "od: option requires an argument\n");
+                        return 1;
+                    }
+                    if (a[j] == 'A') addr_fmt = val[0];
+                    else if (a[j] == 'j') skip = (size_t)strtoul(val, NULL, 0);
+                    else if (a[j] == 'N') limit = strtol(val, NULL, 0);
+                    else {
+                        type = val[0];
+                        width = val[1] >= '1' && val[1] <= '8' ? val[1] - '0' : 1;
+                        if (type == 'c' || type == 'a') width = 1;
+                    }
+                    break;
+                } else {
+                    lb_puts_fd(ctx->fd_err, "od: invalid option\n");
+                    return 1;
+                }
+            }
         }
     }
-    (void)hex;
-    if (chars) {
-        size_t n = 0;
+    {
+        size_t n = 0, off;
         char *data;
-        size_t k;
         if (start < argc) data = slurp_arg(ctx, argv[start], &n);
         else data = slurp_fd(ctx->fd_in, &n);
         if (!data) return 1;
-        for (k = 0; k < n; k++) {
-            unsigned char c = (unsigned char)data[k];
-            char out[8];
-            if (c == '\n') snprintf(out, sizeof(out), "  \\n");
-            else if (c == '\t') snprintf(out, sizeof(out), "  \\t");
-            else if (c >= 32 && c < 127) snprintf(out, sizeof(out), "   %c", c);
-            else snprintf(out, sizeof(out), " %03o", c);
-            lb_puts_fd(ctx->fd_out, out);
+        if (skip > n) skip = n;
+        data += skip;
+        n -= skip;
+        if (limit >= 0 && (size_t)limit < n) n = (size_t)limit;
+        for (off = 0; off < n; off += 16) {
+            size_t chunk = n - off > 16 ? 16 : n - off;
+            size_t k;
+            char line[512];
+            int pos = 0;
+            if (addr_fmt == 'd') pos += snprintf(line + pos, sizeof(line) - (size_t)pos, "%07zu", off + skip);
+            else if (addr_fmt == 'x') pos += snprintf(line + pos, sizeof(line) - (size_t)pos, "%06zx", off + skip);
+            else if (addr_fmt != 'n') pos += snprintf(line + pos, sizeof(line) - (size_t)pos, "%07zo", off + skip);
+            for (k = 0; k < chunk; k += (size_t)width) {
+                unsigned long v = 0;
+                int b;
+                for (b = width - 1; b >= 0; b--) {
+                    v <<= 8;
+                    if (k + (size_t)b < chunk) v |= (unsigned char)data[off + k + (size_t)b];
+                }
+                if (type == 'c' || type == 'a') {
+                    unsigned char c = (unsigned char)data[off + k];
+                    if (c == '\n') pos += snprintf(line + pos, sizeof(line) - (size_t)pos, "  \\n");
+                    else if (c == '\t') pos += snprintf(line + pos, sizeof(line) - (size_t)pos, "  \\t");
+                    else if (c == '\0') pos += snprintf(line + pos, sizeof(line) - (size_t)pos, "  \\0");
+                    else if (c >= 32 && c < 127) pos += snprintf(line + pos, sizeof(line) - (size_t)pos, "   %c", c);
+                    else pos += snprintf(line + pos, sizeof(line) - (size_t)pos, " %03o", c);
+                } else if (type == 'x') {
+                    pos += snprintf(line + pos, sizeof(line) - (size_t)pos, " %0*lx", width * 2, v);
+                } else if (type == 'd') {
+                    pos += snprintf(line + pos, sizeof(line) - (size_t)pos, " %0*lu", width == 1 ? 3 : width == 2 ? 5 : 10, v);
+                } else {
+                    pos += snprintf(line + pos, sizeof(line) - (size_t)pos, " %0*lo", width == 1 ? 3 : width == 2 ? 6 : 11, v);
+                }
+            }
+            line[pos++] = '\n';
+            line[pos] = 0;
+            lb_puts_fd(ctx->fd_out, line);
         }
-        lb_puts_fd(ctx->fd_out, "\n");
-        free(data);
+        if (addr_fmt != 'n') {
+            char end[32];
+            if (addr_fmt == 'd') snprintf(end, sizeof(end), "%07zu\n", n + skip);
+            else if (addr_fmt == 'x') snprintf(end, sizeof(end), "%06zx\n", n + skip);
+            else snprintf(end, sizeof(end), "%07zo\n", n + skip);
+            lb_puts_fd(ctx->fd_out, end);
+        }
+        free(data - skip);
         return 0;
     }
-    return dump_inputs(ctx, argc, argv, 1, 0);
 }
 
 int lb_applet_hexdump(lb_ctx_t *ctx, int argc, char **argv) {

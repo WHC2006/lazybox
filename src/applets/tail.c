@@ -9,7 +9,8 @@ typedef struct {
     char **lines;
     int n;
     int cap;
-    int limit;
+    int limit;     /* >0 last N lines; 0 none; <0 from-mode */
+    int from_line; /* from-mode: first line to print (1-based) */
 } tail_state_t;
 
 static int tail_collect(lb_ctx_t *ctx, const char *line, int lineno, void *ud) {
@@ -17,11 +18,15 @@ static int tail_collect(lb_ctx_t *ctx, const char *line, int lineno, void *ud) {
     char *copy;
     (void)ctx;
     (void)lineno;
-    if (st->limit <= 0) return 0;
+    if (st->limit == 0) return 0; /* tail -n 0 */
+    if (st->limit < 0) {
+        /* from-mode: keep every line, print from st->from_line */
+        if (lineno < st->from_line) return 0;
+    }
     copy = malloc(strlen(line) + 1);
     if (!copy) return 1;
     strcpy(copy, line);
-    if (st->n < st->limit) {
+    if (st->limit < 0 || st->n < st->limit) {
         if (st->n == st->cap) {
             int nc = st->cap ? st->cap * 2 : 16;
             char **nl = realloc(st->lines, (size_t)nc * sizeof(char *));
@@ -55,6 +60,16 @@ static int tail_run(lb_ctx_t *ctx, int fd, void *ud) {
     return rc;
 }
 
+static void tail_init(tail_state_t *st, int n) {
+    memset(st, 0, sizeof(*st));
+    if (lb_ht_from) {
+        st->limit = -1;
+        st->from_line = n > 0 ? n : 1;
+    } else {
+        st->limit = n;
+    }
+}
+
 int lb_applet_tail(lb_ctx_t *ctx, int argc, char **argv) {
     lb_getopt_t g;
     int n, optind, rc;
@@ -76,15 +91,24 @@ int lb_applet_tail(lb_ctx_t *ctx, int argc, char **argv) {
             }
             fd = lb_open(path, LB_O_RDONLY, 0);
             if (fd < 0) {
+                char msg[LB_PATH_MAX + 64];
+                snprintf(msg, sizeof(msg), "tail: cannot open '%s' for reading: %s\n",
+                         argv[fi], lb_last_error());
+                lb_puts_fd(ctx->fd_err, msg);
                 rc = 1;
                 continue;
             }
-            memset(&one, 0, sizeof(one));
-            one.limit = n;
-            if (lb_ht_bytes >= 0) {
-                /* byte mode still uses the shared collector below via lines */
+            tail_init(&one, n);
+            if (lb_ht_bytes >= 0 && !lb_ht_follow) {
+                /* byte mode: delegate this single file to the shared copier */
+                char *sub[2];
+                sub[0] = argv[0];
+                sub[1] = argv[fi];
+                if (lb_ht_copy_bytes(ctx, 2, sub, 1, lb_ht_bytes, 1) != 0) rc = 1;
+                lb_close(fd);
+                continue;
             }
-            tail_run(ctx, fd, &one);
+            if (tail_run(ctx, fd, &one) != 0) rc = 1;
             free(one.lines);
             if (lb_ht_follow) {
                 char buf[4096];
@@ -101,8 +125,7 @@ int lb_applet_tail(lb_ctx_t *ctx, int argc, char **argv) {
     if (lb_ht_follow) {
         tail_state_t one;
         char buf[4096];
-        memset(&one, 0, sizeof(one));
-        one.limit = n;
+        tail_init(&one, n);
         tail_run(ctx, ctx->fd_in, &one);
         free(one.lines);
         for (;;) {
@@ -113,8 +136,7 @@ int lb_applet_tail(lb_ctx_t *ctx, int argc, char **argv) {
         return 0;
     }
     if (lb_ht_bytes >= 0) return lb_ht_copy_bytes(ctx, argc, argv, optind, lb_ht_bytes, 1);
-    memset(&st, 0, sizeof(st));
-    st.limit = n;
+    tail_init(&st, n);
     rc = lb_foreach_input(ctx, argc, argv, optind, NULL, &st, tail_run);
     free(st.lines);
     return rc;
