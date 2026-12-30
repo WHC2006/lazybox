@@ -1469,10 +1469,23 @@ int lb_groups(char *buf, size_t n) {
     size_t used = 0;
     if (!buf || n == 0) return -1;
     buf[0] = 0;
-    count = getgroups(64, list);
+    count = getgroups(63, list + 1);
     if (count < 0) {
         set_err(strerror(errno));
         return -1;
+    }
+    /* getgroups() lists supplementary groups only; GNU groups also
+       includes the effective gid (matters when there are none, e.g. root) */
+    list[0] = getegid();
+    count++;
+    {
+        int j, w = 1;
+        for (j = 1; j < count; j++) {
+            int k, dup = 0;
+            for (k = 0; k < w; k++) if (list[k] == list[j]) dup = 1;
+            if (!dup) list[w++] = list[j];
+        }
+        count = w;
     }
     for (i = 0; i < count; i++) {
         struct group *gr = getgrgid(list[i]);
@@ -3690,10 +3703,21 @@ int lb_group_ids(char *buf, size_t n) {
     size_t used = 0;
     if (!buf || n == 0) return -1;
     buf[0] = 0;
-    count = getgroups(64, list);
+    count = getgroups(63, list + 1);
     if (count < 0) {
         set_err(strerror(errno));
         return -1;
+    }
+    list[0] = getegid();
+    count++;
+    {
+        int j, w = 1;
+        for (j = 1; j < count; j++) {
+            int k, dup = 0;
+            for (k = 0; k < w; k++) if (list[k] == list[j]) dup = 1;
+            if (!dup) list[w++] = list[j];
+        }
+        count = w;
     }
     for (i = 0; i < count; i++) {
         char item[32];
