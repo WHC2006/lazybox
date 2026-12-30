@@ -30,6 +30,8 @@ int lb_load_lines(lb_ctx_t *ctx, int argc, char **argv, int optind, lb_lines_t *
 /* head/tail shared option state and helpers. */
 extern int lb_ht_bytes;
 extern int lb_ht_quiet, lb_ht_verbose, lb_ht_follow;
+/* lb_ht_from: tail -n +N / -c +N (start at N). lb_ht_neg: head -n -N / -c -N (all but last N). */
+extern int lb_ht_from, lb_ht_neg;
 int lb_ht_shorthand_n(const char *a);
 void lb_ht_header(lb_ctx_t *ctx, const char *name, int files, int index);
 int lb_ht_parse_n(lb_getopt_t *g, int argc, char **argv, const char *opts, int *n, int *optind_out);

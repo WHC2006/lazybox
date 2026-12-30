@@ -85,6 +85,7 @@ int lb_ht_shorthand_n(const char *a) {
 int lb_ht_bytes = -1;
 
 int lb_ht_quiet, lb_ht_verbose, lb_ht_follow;
+int lb_ht_from, lb_ht_neg;
 
 void lb_ht_header(lb_ctx_t *ctx, const char *name, int files, int index) {
     char line[LB_PATH_MAX + 8];
@@ -102,6 +103,8 @@ int lb_ht_parse_n(lb_getopt_t *g, int argc, char **argv, const char *opts, int *
     lb_ht_quiet = 0;
     lb_ht_verbose = 0;
     lb_ht_follow = 0;
+    lb_ht_from = 0;
+    lb_ht_neg = 0;
     if (argc > 1) {
         int sh = lb_ht_shorthand_n(argv[1]);
         if (sh >= 0) {
@@ -115,11 +118,15 @@ int lb_ht_parse_n(lb_getopt_t *g, int argc, char **argv, const char *opts, int *
     lb_getopt_init(g, argc, argv, opts);
     while ((opt = lb_getopt_next(g)) != -1) {
         if (opt == 'n') {
+            if (g->optarg[0] == '+') lb_ht_from = 1;
+            if (g->optarg[0] == '-') lb_ht_neg = 1;
             *n = atoi(g->optarg);
-            if (*n < 0) *n = 0;
+            if (*n < 0) *n = -*n;
         } else if (opt == 'c') {
+            if (g->optarg[0] == '+') lb_ht_from = 1;
+            if (g->optarg[0] == '-') lb_ht_neg = 1;
             lb_ht_bytes = atoi(g->optarg);
-            if (lb_ht_bytes < 0) lb_ht_bytes = 0;
+            if (lb_ht_bytes < 0) lb_ht_bytes = -lb_ht_bytes;
         } else if (opt == 'q') {
             lb_ht_quiet = 1;
         } else if (opt == 'v') {
@@ -158,10 +165,15 @@ int lb_ht_copy_bytes(lb_ctx_t *ctx, int argc, char **argv, int optind, int nbyte
             n += (size_t)r;
         }
         if (tail) {
-            size_t off = n > (size_t)nbytes ? n - (size_t)nbytes : 0;
+            size_t off;
+            if (lb_ht_from) off = nbytes > 0 ? (size_t)(nbytes - 1) : 0;
+            else off = n > (size_t)nbytes ? n - (size_t)nbytes : 0;
+            if (off > n) off = n;
             if (data && n) lb_write_all(ctx->fd_out, data + off, n - off);
         } else if (data) {
-            size_t m = n < (size_t)nbytes ? n : (size_t)nbytes;
+            size_t m;
+            if (lb_ht_neg) m = n > (size_t)nbytes ? n - (size_t)nbytes : 0;
+            else m = n < (size_t)nbytes ? n : (size_t)nbytes;
             lb_write_all(ctx->fd_out, data, m);
         }
         free(data);
@@ -189,10 +201,15 @@ int lb_ht_copy_bytes(lb_ctx_t *ctx, int argc, char **argv, int optind, int nbyte
         }
         lb_close(fd);
         if (tail) {
-            size_t off = n > (size_t)nbytes ? n - (size_t)nbytes : 0;
+            size_t off;
+            if (lb_ht_from) off = nbytes > 0 ? (size_t)(nbytes - 1) : 0;
+            else off = n > (size_t)nbytes ? n - (size_t)nbytes : 0;
+            if (off > n) off = n;
             if (data && n) lb_write_all(ctx->fd_out, data + off, n - off);
         } else if (data) {
-            size_t m = n < (size_t)nbytes ? n : (size_t)nbytes;
+            size_t m;
+            if (lb_ht_neg) m = n > (size_t)nbytes ? n - (size_t)nbytes : 0;
+            else m = n < (size_t)nbytes ? n : (size_t)nbytes;
             lb_write_all(ctx->fd_out, data, m);
         }
         free(data);
